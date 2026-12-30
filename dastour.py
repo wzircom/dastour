@@ -560,7 +560,7 @@ def cmd_start(a) -> None:
                 "# Now",
                 "You go on where the reviewer before you stopped; for the owner it is one and the same talk.",
                 "The large taking-over goes on first: tell the owner so in one line and do its next step, unless they wrote something else."
-                if way else "Has the owner already said what they want (also a bare 'خلص' or 'كمل')? Then do that. Otherwise your first "
+                if way else "Has the owner already said what they want (also a bare 'خلص', 'انتهى' or 'كمل')? Then do that. Otherwise your first "
                 "message, in their language, short: where we are, what waits for them, and one choice: go on with the next step "
                 "(your advice first) or something new. When the next step needs a builder, or no way of working is chosen yet, the "
                 "choice after that is 'The way of working' (rules above). Rules for the night: "
@@ -1398,6 +1398,7 @@ def cmd_mail(a) -> None:
 
 
 # ---------------------------------------------------------------- the guard, called by the four programs
+UNSURE = " إذا لم تكن متأكدًا، فارفض واسأل المساعد عن السبب."
 STOP_WORDS = (" This is an answer, not an obstacle: do not look for another command or tool that does the same. Leave this "
               "step, go on with what does not depend on it, and report in one line what was refused and why you wanted it.")
 WRITERS = {"write", "edit", "multiedit", "notebookedit", "apply_patch", "write_file", "edit_file", "patch",
@@ -1490,13 +1491,15 @@ def judge_command(p: Project, role: str, command: str, at: Path, depth: int = 0)
             at = Path(os.path.normpath(at / os.path.expanduser(os.path.expandvars(goal))))
             continue
         if OUT_TO_OTHERS.match(" ".join([name, *w[1:]])):
-            return "ask", f"`{' '.join([name, *w[1:4]])}` puts something out to other people."
+            shown = " ".join([name, *w[1:4]])
+            return "ask", f"يريد المساعد نشر شيء يراه أشخاص آخرون. الأمر: {shown}." + UNSURE if p.arabic else f"`{shown}` puts something out to other people."
         if "dastour.py" in " ".join(w) and "install" in w and "--dry-run" not in w:
-            return "ask", "This changes the guard of Dastour in the settings of the owner's programs."
+            return "ask", ("يريد المساعد تغيير إعدادات دستور في برامجك. هذه الإعدادات هي التي توقف الأوامر الخطرة." + UNSURE if p.arabic else
+                           "This changes the guard of Dastour in the settings of the owner's programs.")
         if "dastour.py" in " ".join(w) and "upload" in w and "--yes" in w:
-            return "ask", "بيعمل ريبو خاص على GitHub بتاعك لدفتر المراجع." if p.arabic else "This makes a private repository on the owner's GitHub."
+            return "ask", "يريد المراجع حفظ نسخة من ملاحظاته في حسابك على موقع GitHub، ولن يراها غيرك. إذا رفضت، يستمر العمل كالمعتاد وتبقى الملاحظات على جهازك." if p.arabic else "This makes a private repository on the owner's GitHub."
         if "dastour.py" in " ".join(w) and "adopt" in w and "--wall" in w:
-            return "ask", ("إعدادات المشروع بتمنع أي شات هنا يقرا ملفات المراجع. بعد موافقتك المراجع بس هو اللي يقراها، والباني يفضل ممنوع." if p.arabic else
+            return "ask", ("في مشروعك ملاحظات تركها مساعد سابق، وهي مقفلة أمام كل المحادثات. إذا وافقت، يقرؤها المراجع وحده، وتبقى مقفلة أمام الباني. إذا رفضت، تبقى كما هي، ويخبرك المراجع بما تفعله." if p.arabic else
                            "The project's settings keep every chat out of the reviewer's files. After a yes only the reviewer's chat may read them; a builder still may not.")
         if name == "git":
             found = judge_git(p, w[1:], at)
@@ -1533,14 +1536,15 @@ def judge_git(p: Project, rest: list[str], at: Path) -> tuple[str, str] | None:
             return "deny", "This push can delete or overwrite what is on the server."
         if main:
             if p.arabic:
-                return "ask", f"بيحط الشغل على النسخة الرئيسية ({', '.join(sorted(main))})" + ("، ودي بتحدّث حاجة شغالة فعلًا." if p.live else ".")
+                return "ask", f"يريد المساعد إضافة العمل الجديد إلى النسخة الأساسية من مشروعك ({', '.join(sorted(main))})." + (" إذا وافقت، يتغير مشروعك عند كل من يستخدمه الآن." if p.live else "") + UNSURE
             return "ask", f"This puts the work on the main version ({', '.join(sorted(main))})" + (f" and updates something that runs ({p.live[0]})." if p.live else ".")
     if (verb == "reset" and "--hard" in flags) or (verb == "clean" and ("f" in short or "--force" in flags)) or \
             (verb == "checkout" and ("." in args or "f" in short or "--force" in flags)) or \
             (verb == "restore" and "." in args and not ("--staged" in flags and "--worktree" not in flags)) or \
             (verb == "stash" and args[:1] in (["clear"], ["drop"])) or (verb == "branch" and "D" in short) or \
             verb in {"filter-branch", "filter-repo"}:
-        return "ask", f"`git {verb}` here throws away work that may not be saved anywhere else."
+        return "ask", ("يريد المساعد حذف تعديلات من مشروعك، وقد لا تستطيع استرجاعها." + UNSURE if p.arabic else
+                       f"`git {verb}` here throws away work that may not be saved anywhere else.")
     return None
 
 
@@ -1552,7 +1556,8 @@ def judge_delete(p: Project, name: str, args: list[str], at: Path) -> tuple[str,
     if name == "find":
         goals = goals[:1]
     if not goals:
-        return "ask", "This deletes a list of files that cannot be seen from the command."
+        return "ask", ("يريد المساعد حذف ملفات، ولا يذكر الأمر أسماءها. اسأله عنها قبل أن توافق." if p.arabic else
+                       "This deletes a list of files that cannot be seen from the command.")
     for x in goals:
         target = Path(os.path.expanduser(os.path.expandvars(re.sub(r"(^|[\\/])(\*\.\*|\*)$", r"\1", x)) or "."))
         target = (target if target.is_absolute() else at / target).resolve()
@@ -1572,9 +1577,10 @@ def judge_path(p: Project, role: str, path: str, writes: bool) -> tuple[str, str
     if writes and (inside(APP) or inside(HOME)) and not inside(p.notebook):
         return "deny", "The files of Dastour itself are changed by its owner's update only."
     if writes and f in {hook_file(k).resolve() for k in PROGRAMS}:
-        return "ask", "This file switches the guard of Dastour on and off."
+        return "ask", ("يريد المساعد تغيير ملف إعدادات قد يوقف حماية دستور." + UNSURE if p.arabic else "This file switches the guard of Dastour on and off.")
     if writes and p.written and f == (p.docs / "dastour.json").resolve() and role != "builder":
-        return "ask", "This file says which version is the main one, so it decides what the owner is asked about."
+        return "ask", ("يريد المساعد تغيير الملف الذي يحدد متى يسألك دستور قبل التنفيذ." + UNSURE if p.arabic else
+                       "This file says which version is the main one, so it decides what the owner is asked about.")
     if role == "builder" and inside(p.notebook):
         return "deny", "The notebook belongs to the reviewer. A builder neither reads nor writes it."
     if role == "builder" and writes and f in {(p.docs / "NOW.md").resolve(), (p.docs / "dastour.json").resolve()}:
@@ -1654,9 +1660,9 @@ def judge_tool(p: Project, e: dict) -> tuple[str, str] | None:
     return None
 
 
-GAP = re.compile(r"(اللي|حاجات)?\s*(لسه\s*)?ما\s?(ا?تراجعش|راجعتوش)|not checked", re.I)
-DONE = re.compile(r"(?<!\w)(خلصت|خلصنا|كله تمام|كل حاجة تمام|كل حاجة خلصت|اترتّ?ب|all done|everything is done|is finished)(?!\w)", re.I)
-GAP_LINE = {True: "اللي ماراجعتوش:", False: "Not checked:"}
+GAP = re.compile(r"(اللي|حاجات)?\s*(لسه\s*)?ما\s?(ا?تراجعش|راجعتوش)|ما\s?لم\s+(أ|ا|ي)(فحص|راجع)|not checked", re.I)
+DONE = re.compile(r"(?<!\w)(خلصت|خلصنا|كله تمام|كل حاجة تمام|كل حاجة خلصت|انتهيت|انتهى العمل|اكتمل كل شيء|اترتّ?ب|all done|everything is done|is finished)(?!\w)", re.I)
+GAP_LINE = {True: "ما لم أفحصه:", False: "Not checked:"}
 
 
 def judge_stop(p: Project, e: dict) -> str | None:
@@ -1671,7 +1677,7 @@ def judge_stop(p: Project, e: dict) -> str | None:
     plain = re.sub(r"```.*?```|`[^`]*`|https?://\S+|«[^»]*»", " ", last, flags=re.S)
     letters = re.findall(r"[^\W\d_]", plain)
     if p.arabic and len(letters) > 40 and sum("\u0600" <= c <= "\u06ff" for c in letters) < len(letters) * 0.5:
-        wrong.append("Your last message is not in Arabic. Write it again whole, in simple spoken Arabic.")
+        wrong.append("Your last message is not in Arabic. Write it again whole, in plain Arabic as the owner writes it.")
     here = tree_id(p.root)
     if here != s.get("tree") and s["role"] == "builder" and last and not GAP.search(last):
         wrong.append(f"Files of the project changed, and the message has no line that begins with '{GAP_LINE[p.arabic]}' "
@@ -1849,9 +1855,9 @@ def cmd_hook(a) -> None:
 
 # ---------------------------------------------------------------- putting it into the four programs
 ABOUT = {
-    "reviewer": "يفتح المراجع: يكمل من مكان ما وقفنا، أو يستلم مشروع جديد. Use only when the owner's whole message is the word مراجع or "
+    "reviewer": "المراجع يخطط معك ويفحص العمل، ويكمل من حيث توقفتما. Use only when the owner's whole message is the word مراجع or "
                 "reviewer, or they ask to open or continue the reviewer.",
-    "builder": "يفتح الباني: ياخد المهمة الحالية ويبنيها. Use only when the owner's whole message is the word باني or builder, or they "
+    "builder": "الباني ينفّذ المهمة التي كتبها المراجع. Use only when the owner's whole message is the word باني or builder, or they "
                "ask this chat to be the builder.",
 }
 # Each word twice, in every program: one the owner likes to write, one that every program is sure to take as a name.
@@ -1930,11 +1936,11 @@ AFTER = """What the owner does, once, in each program:
 - Hermes: say yes when it asks about the hook the first time.
 Then they open a project and type مراجع. `start` shows by date in which program the guard was seen working."""
 PRESS = {
-    "claude": "مش محتاج تدوس على حاجة. ولو سألك على الفولدر، قول إنك واثق فيه.",
-    "codex": "دوس على Review hooks جنب خانة الكتابة، أو من الإعدادات ثم Hooks، ووافق على اللي مكتوب فيه dastour. من غير كده الحماية "
-             "مش هتشتغل.",
-    "antigravity": "لو سألك على الفولدر، وافق إنه موثوق.",
-    "hermes": "أول مرة يسألك على حاجة اسمها hook ومكتوب فيها dastour، وافق.",
+    "claude": "إذا سألك Claude هل تثق بمجلد مشروعك، فوافق.",
+    "codex": "افتح Codex، واضغط الزر Review hooks بجانب خانة الكتابة، ثم وافق على السطر الذي فيه كلمة dastour. إذا لم يظهر الزر، فافتح Settings ثم Hooks، "
+             "ووافق على السطر نفسه. من دون موافقتك لا يستطيع دستور إيقاف الأوامر الخطرة في Codex.",
+    "antigravity": "إذا سألك Antigravity هل تثق بمجلد مشروعك، فوافق.",
+    "hermes": "إذا سألك Hermes عن سطر فيه كلمة dastour، فوافق. يسألك مرة واحدة فقط.",
 }
 
 
@@ -1983,7 +1989,7 @@ def settings_plan(chosen: list[str], remove: bool) -> tuple[list[tuple[Path, str
                 left[program] = ("guard", f"{f} has hooks of its own, so the guard is NOT on there. The owner decides; then add by hand, "
                                  "into the lists of the same names that stand there already, each entry of this, without writing a "
                                  "second `hooks:`:\n" + hermes_hooks(),
-                                 "ملف إعداداته فيه أوامر تلقائية تانية مش بتاعتي ومش هلمسها")
+                                 "وجدت في إعداداته أوامر أخرى ليست لي، ولن ألمسها")
                 new = old
             else:
                 new = bare if remove else bare.rstrip() + ("\n" if bare.strip() else "") + hermes_hooks()
@@ -1994,7 +2000,7 @@ def settings_plan(chosen: list[str], remove: bool) -> tuple[list[tuple[Path, str
                     raise ValueError
             except ValueError:
                 left[program] = ("guard", f"{f} cannot be read as settings, so the guard is NOT on there",
-                                 "ملف إعداداته مكتوب فيه غلطة ومش بيتقري")
+                                 "وجدت خطأ في ملف إعداداته، ولم أستطع قراءته")
                 data = None
             if data is None:
                 new = old
@@ -2025,7 +2031,7 @@ def settings_plan(chosen: list[str], remove: bool) -> tuple[list[tuple[Path, str
             g = skill_dir(program) / name / "SKILL.md"
             if g.exists() and "dastour.py" not in text_of(g):
                 left[program] = ("word", f"{g} is from somebody else and stays; the word {name} is not Dastour's there",
-                                 f"كلمة «{name}» متاخدة هناك لحاجة تانية، فاستعمل «{other_word(name)}» بدالها")
+                                 f"كلمة «{name}» مستخدمة هناك لشيء آخر، فاكتب «{other_word(name)}» بدلًا منها")
             elif not g.exists() or text_of(g) != skill_text(name):
                 plan.append((g, skill_text(name)))
     return plan, left
@@ -2080,11 +2086,11 @@ def word(program: str | None) -> str:
 
 
 def names(programs: list[str]) -> str:
-    return "، ".join(PROGRAMS[x] for x in programs)
+    return " و".join(PROGRAMS[x] for x in programs)
 
 
 def not_whole(left: dict) -> list[str]:
-    return [f"في {PROGRAMS[k]} " + ("الكلمتين بس، من غير حارس، عشان" if what == "guard" else "خد بالك،") + f" {why}."
+    return [f"في {PROGRAMS[k]}: " + ("يعمل دستور هناك، لكنه لا يستطيع إيقاف الأوامر الخطرة. السبب: " if what == "guard" else "") + f"{why}."
             for k, (what, _, why) in left.items()]
 
 
@@ -2092,16 +2098,16 @@ def about_here(program: str | None) -> str:
     """The line for the owner about the folder that is open now. Always a new chat after closing and opening the program once: then every program
     has the words and the guard for certain."""
     here = Path.cwd().resolve()
-    again = f"اقفل {PROGRAMS.get(program, 'البرنامج')} وافتحه تاني مرة واحدة. بعدها "
+    again = f"أغلق {PROGRAMS.get(program, 'البرنامج الذي تكتب فيه')} ثم افتحه من جديد. بعد ذلك افتح محادثة جديدة، "
     if find_project(here) or moved_project(here):
-        return again + f"افتح شات جديد على نفس الفولدر واكتب {word(program)}. المشروع ده عليه دستور أصلًا، وهيكمل من مكان ما وقفتوا."
+        return again + f"واختر لها المجلد نفسه، واكتب {word(program)}. يعرف دستور هذا المشروع من قبل، فسيكمل المراجع من حيث توقفتما."
     no_project = {Path.home().resolve(), Path(here.anchor), HOME.resolve(), APP.resolve()}
     if here in no_project or here.parent == Path.home().resolve() and here.name.lower() in {
             "desktop", "documents", "downloads", "onedrive"} or HOME.resolve() in here.parents:
-        return again + f"افتح شات جديد على فولدر مشروعك، واكتب {word(program)}."
+        return again + f"واختر لها مجلد مشروعك، واكتب {word(program)}."
     if not any(True for _ in walk(here)):
-        return again + f"افتح شات جديد على نفس الفولدر واكتب {word(program)}. الفولدر فاضي، فهيبدأ معاك مشروع جديد بـ3 أسئلة بالكتير."
-    return again + (f"افتح شات جديد على نفس الفولدر، «{here.name}»، واكتب {word(program)}. هيبص على المشروع الأول، ومش هيغيّر فيه حاجة قبل موافقتك.")
+        return again + f"واختر لها المجلد نفسه، واكتب {word(program)}. المجلد فارغ، لذلك سيسألك المراجع 3 أسئلة على الأكثر ثم يبدأ معك مشروعًا جديدًا."
+    return again + (f"واختر لها المجلد نفسه «{here.name}»، واكتب {word(program)}. سيقرأ المراجع مشروعك أولًا، ولن يغيّر فيه شيئًا قبل موافقتك.")
 
 
 def cmd_install(a) -> None:
@@ -2144,15 +2150,16 @@ def cmd_install(a) -> None:
         print("\nNow say this to the owner, in one message, in their language if it is not Arabic, and wait for their yes. Does it "
               "not fit the list above? Then correct it first.\n")
         if old and not plan:
-            print("هحدّث دستور في فولدره بس، وهسيب النسخة اللي قبلها جنبه. إعدادات برامجك مش هتتغير، ومشاريعك مش هتتلمس. أكمّل؟")
+            print("سأحدّث دستور في مجلده، وأحتفظ بالنسخة السابقة بجانبه. لن أغيّر إعدادات برامجك، ولن ألمس مشاريعك. هل أكمل؟")
             return
-        whole = [x for x in chosen if x not in left]
-        print(("هحدّث دستور" if old and old != VERSION else "هسطّب دستور") + " في فولدر اسمه .dastour في فولدر المستخدم بتاعك." +
-              (f" وهضيف في {names(whole)} كلمتين، «مراجع» و«باني»، ونفسهم بالإنجليزي، وحارس بيبص على كل أمر قبل ما يتنفذ وبيوقف الأوامر الخطر." if whole
+        whole, sign = [x for x in chosen if x not in left], "@" if a.here == "codex" else "/"
+        print(("سأحدّث دستور" if old and old != VERSION else "سأثبّت دستور") + " على جهازك في مجلد خاص به اسمه .dastour، ولا يلزمك فتحه." +
+              (f"\nوسأضيف إلى {names(whole)} كلمتين. إذا كتبت {sign}مراجع في محادثة جديدة، خطط المساعد معك وفحص العمل. وإذا كتبت {sign}باني في محادثة أخرى، بنى ما خططتما له."
+               "\nوسيفحص دستور كل أمر يريد المساعد تنفيذه على جهازك، ويوقف الأوامر الخطرة، مثل حذف مشروعك." if whole
                else ""))
         for x in not_whole(left):
             print(x)
-        print("أي ملف إعدادات موجود هاخد نسخة منه الأول، ومشاريعك مش هتتلمس. أكمّل؟")
+        print(f"سأحتفظ بنسخة من إعدادات {names(chosen)} قبل أن أضيف إليها، ولن ألمس مشاريعك. هل أكمل؟")
         return
     APP = source
     if not inside:
@@ -2179,13 +2186,13 @@ def cmd_install(a) -> None:
         print(f"- the copy in {source} is not needed any more")
     line = about_here(a.here)
     print("\nNow say this to the owner, these lines and nothing more, in their language if it is not Arabic:\n")
-    print(f"دستور جاهز في {names([x for x in chosen if x not in left]) or 'فولدره'}." +
-          (f" ومالقيتش عندك {names(not_here)}." if not_here else ""))
+    print(f"ثبّتُّ دستور، وأضفته إلى {names([x for x in chosen if x not in left]) or 'مجلده فقط'}." +
+          (f" لم أجد {names(not_here)} على جهازك، ولا يلزمك تثبيت {'أي منها' if len(not_here) > 2 else 'أي منهما' if len(not_here) == 2 else 'هذا البرنامج'}." if not_here else ""))
     for x in not_whole(left):
         print(x)
     # Codex is the only one that stays silent when something has to be pressed, so it is named from every program.
-    print((PRESS[a.here] if a.here else "أول مرة تفتح شات جديد، وافق لو سألك على الفولدر أو على حاجة مكتوب فيها dastour.") +
-          (" بس أول ما تفتح Codex، " + PRESS["codex"] if "codex" in chosen and a.here != "codex" else ""))
+    print((PRESS[a.here] if a.here else "إذا سألك البرنامج هل تثق بمجلد مشروعك، أو سألك عن سطر فيه كلمة dastour، فوافق.") +
+          ("\n" + PRESS["codex"] if "codex" in chosen and a.here != "codex" else ""))
     print(line)
 
 

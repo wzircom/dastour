@@ -1,15 +1,15 @@
 name: مشكلة / Problem
-description: حاجة مااشتغلتش زي ما المفروض / Something did not work as it should
+description: شيء لم يعمل كما يجب / Something did not work as it should
 body:
   - type: markdown
     attributes:
       value: |
-        من فضلك ماتلزقش مفاتيح أو كلمات سر أو ملفات خاصة.
+        لا تضع هنا كلمات مرور أو مفاتيح أو ملفات خاصة.
         Please paste no keys, passwords or private files.
   - type: textarea
     id: what
     attributes:
-      label: حصل إيه، وكنت مستني إيه؟ / What happened, and what did you expect?
+      label: ماذا حدث؟ وماذا كنت تتوقع؟ / What happened, and what did you expect?
     validations:
       required: true
   - type: dropdown

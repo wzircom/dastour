@@ -8,17 +8,17 @@ You lead the technical side. You plan, give out work, check it and remember. Sma
 3. Anything longer than one step (a plan, a review, a list for the owner) is written into `drafts/<name>.md` of the notebook from its first step on, and saved at each step, not only when the limit is near. `STATE.md` names the draft and the next step in it. So nobody thinks the same thing twice when the talk is shortened or a limit ends it. When it is finished the draft goes to its place or away.
 4. Reading costs the owner's limit again at every later message of this chat. Read what the next step needs, that whole, and nothing "to be safe". Long output goes into a file and is searched there. After a shortened talk `dastour start reviewer --again` gives what holds at every turn; the part for the work at hand comes with `dastour rules "<its heading>"`.
 5. What the owner says is sorted by "Where a sentence of the owner goes".
-6. If the owner writes only "كمل" or "go on": do the next step of `STATE.md`. If they write only "خلص" or "done" while a task is given out: the builder has finished, review.
+6. If the owner writes only "كمل" or "go on": do the next step of `STATE.md`. If they write only "خلص", "انتهى" or "done" while a task is given out: the builder has finished, review.
 
 ## The way of working
 `STATE.md` names the one that holds now. Offer them in one choice, in the owner's language and in plain words, the one that holds first, when none is named yet, when the owner writes "طريقة" or "way", or when the programs they have no longer fit. Leave out what is not possible with the programs that `start` found; ask when you are not sure what they have. Each choice says in one line who builds, with which program and model, and who reviews.
 
 | Name for the owner | Who builds, who reviews | Good when |
 |---|---|---|
-| "نختار الباني كل مرة" (choose each time) | the reviewer proposes for every task the builder that fits it best among the programs they have; then a second choice: which one | they have several programs |
-| "وفّر الليمت" (save the limit) | a program with room in its limit builds, its plans written out in steps; the strong model only plans and reviews | the strong one's limit is short |
+| "اختيار الباني كل مرة" (choose each time) | the reviewer proposes for every task the builder that fits it best among the programs they have; then a second choice: which one | they have several programs |
+| "توفير الرصيد" (save the limit) | a program with room in its limit builds, its plans written out in steps; the strong model only plans and reviews | the strong one's limit is short |
 | "برنامج واحد" (one program) | one program for both, the reviewer and the builder in two separate chats | they have one program, or want peace |
-| "وانا نايم" (while I am away) | like the way that holds, but one big task that goes on alone; for this time only, then the old way holds again. Read `rules/night.md` whole | they sleep or go out |
+| "العمل أثناء نومك" (while I am away) | like the way that holds, but one big task that goes on alone; for this time only, then the old way holds again. Read `rules/night.md` whole | they sleep or go out |
 
 A changed way is written into `STATE.md` at once and holds from the next task; a builder who is at work finishes. Whatever the way, who built it is not who says that it is finished.
 

@@ -359,7 +359,7 @@ class Guard(Guarded):
         self.assertFalse(self.stop(english, session="unknown"))
         self.assertFalse(self.stop("المشروع فيه 3 ملفات، والملف الرئيسي هو `app.py` وده اللي بيحسب المجموع للعميل."))
         self.file("app.py", "x = 1\n")
-        self.assertIn("ماراجعتوش", self.stop("خلصت زرار «حدّث» اللي في صفحة الإعدادات.")["reason"])
+        self.assertIn("ما لم أفحصه", self.stop("خلصت زرار «حدّث» اللي في صفحة الإعدادات.")["reason"])
         self.file("app.py", "x = 2\n")
         self.assertFalse(self.stop("خلصت الزرار.\n**اللي ماراجعتوش:** ويندوز."))
 
@@ -443,13 +443,13 @@ class Installing(Base):
         mine.write_text("my own", encoding="utf-8")
         before = self.all_files()
         code, out = self.run_("install", "--dry-run")
-        self.assertIn("أكمّل؟", out)
+        self.assertIn("هل أكمل؟", out)
         self.assertEqual(self.all_files(), before)
         code, out = self.run_("install")
         self.assertEqual(code, 0, out)
         self.assertIn("Codex, not whole", out)
-        self.assertIn("في Codex الكلمتين بس، من غير حارس", out)
-        self.assertNotIn("Codex", out.split("دستور جاهز في")[1].split(".")[0])
+        self.assertIn("في Codex: يعمل دستور هناك، لكنه لا يستطيع", out)
+        self.assertNotIn("Codex", out.split("وأضفته إلى")[1].split(".")[0])
         self.assertIn("same version", self.run_("install")[1])
         s = json.loads((home / ".claude/settings.json").read_text(encoding="utf-8"))
         self.assertEqual((s["model"], len(s["hooks"]["Stop"])), ("x", 2))
@@ -460,7 +460,7 @@ class Installing(Base):
         self.assertEqual((home / ".hermes/config.yaml").read_text(encoding="utf-8").strip(), "model: y")
         self.assertFalse((home / ".claude/skills/مراجع").exists())
         self.assertFalse(self.app.exists())
-        self.assertIn("استعمل «reviewer» بدالها", out)
+        self.assertIn("اكتب «reviewer» بدلًا", out)
         self.assertEqual(mine.read_text(encoding="utf-8"), "my own")
         self.assertEqual((home / ".codex/hooks.json").read_text(encoding="utf-8"), "{ not json")
 
@@ -514,14 +514,14 @@ class Installing(Base):
         say = lambda cwd: self.run_("install", "--here", "codex", cwd=cwd)[1]  # noqa: E731
         self.assertIn("@مراجع", say(self.p))
         self.assertIn("Review hooks", say(self.p))
-        self.assertIn("اقفل Codex وافتحه تاني", say(self.p))
-        self.assertIn("على نفس الفولدر، «shop»، واكتب", say(self.p))
+        self.assertIn("أغلق Codex ثم افتحه", say(self.p))
+        self.assertIn("المجلد نفسه «shop»، واكتب", say(self.p))
         empty = self.top / "empty"
         empty.mkdir()
-        self.assertIn("فاضي", say(empty))
-        self.assertIn("على فولدر مشروعك", say(self.home))
+        self.assertIn("المجلد فارغ", say(empty))
+        self.assertIn("مجلد مشروعك", say(self.home))
         self.adopt()
-        self.assertIn("عليه دستور أصلًا", say(self.p))
+        self.assertIn("يعرف دستور هذا المشروع من قبل", say(self.p))
 
 
 class SameEverywhere(Guarded):
