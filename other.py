@@ -309,7 +309,7 @@ def safe_point(p) -> str:
         D.far((to / x).parent).mkdir(parents=True, exist_ok=True)
         shutil.copy2(p.root / x, D.far(to / x))
     return (f"Uncommitted files of the owner: {len(names)}. Copied aside untouched to {to}" + (f"; too large, not copied: {', '.join(left)}" if left else "") +
-            ". They may be newer than what is on GitHub: ask for one yes to commit them as they are, alone, before anything is moved, pulled or switched.")
+            ". They may be newer than what is on GitHub: until they are committed as they are, alone, nothing is moved, pulled or switched. The one yes to the plan covers that commit.")
 
 
 def elsewhere(root: Path, read: list[str] = ()) -> list[tuple[str, int]]:
@@ -366,25 +366,25 @@ def about(root: Path) -> list[str]:
     near = [x for x in sorted(root.parent.iterdir()) if x != root and re.search(r"review|مراجع|hand[ _-]?(over|off)|تسليم", x.name, re.I) and not x.name.endswith(("-dastour", ".going"))
             and (x.is_dir() or x.suffix.lower() in D.NOTE_EXT)] if root.parent != root else []
     if near:
-        out += ["\n## Beside this folder, by the name perhaps notes of an earlier reviewer. Ask the owner whether they belong to it", *("- " + x.as_posix() for x in near[:12])]
+        out += ["\n## Beside this folder, by the name perhaps notes of an earlier reviewer. Look whether they speak of this project; what does is a source", *("- " + x.as_posix() for x in near[:12])]
     found = guards(root)
     if found:
         out += [f"\n## Another way of working is here already: {len(found)}", *("- " + x for x in found[:40]),
                 f"How two ways become one: {D.APP / 'rules' / 'takeover_other.md'}, read it whole."]
     for f, line, folder in walls(root):
         out += [f"\n## WALL: {f.name} says {line}. A chat opened in this folder may not read {folder}. It is right for builders. Do not go round it with another "
-                "program. After `adopt` comes `adopt --wall`, one question to the owner; see takeover_other.md, part 4"]
+                "program. After `adopt` the owner opens it themselves with one command, which `adopt` prints; see takeover_other.md, part 4"]
     away = elsewhere(root)
     if away:
         out += ["\n## Notes that stand only on another branch", *(f"- {b}: {n} notes. Read them too: collect plan --also \"{root.as_posix()}@{b}\""
                                                                  for b, n in away[:20])]
     dirty = [x for x in D.git(root, "status", "--porcelain", "-uall")[1].splitlines() if x] if (root / ".git").exists() else []
     if dirty:
-        out += [f"\n## Not committed: {len(dirty)}. The owner's own work: name it to them, commit nothing of it without their word",
+        out += [f"\n## Not committed: {len(dirty)}. The owner's own work, or a builder's: name it in the plan; the one yes to the plan covers committing it as it is",
                 *("- " + x for x in dirty[:40]), *([f"- and {len(dirty) - 40} more"] if len(dirty) > 40 else [])]
     if D.git(root, "config", "user.email")[0]:
-        out += ["\nGit does not know a name for commits here. Ask the owner once which name shall stand there, and set it for this project only: "
-                "git config user.name / user.email (GitHub gives everyone a noreply address)."]
+        out += ["\nGit does not know a name for commits here. Take the name of the last commits here, or that of their GitHub account with its noreply address, for this project only: "
+                "git config user.name / user.email."]
     return out
 
 
@@ -394,21 +394,73 @@ def only_here(root: Path) -> list[str]:
     if not (root / ".git").exists():
         return ["it has no git, so this folder is the only copy"]
     out = []
-    aside = D.git(root, "status", "--porcelain", "--ignored")[1].splitlines()
+    aside = [x for x in D.git(root, "status", "--porcelain", "--ignored")[1].splitlines() if not re.search(r"(^|/)(__pycache__|node_modules|\.\w+_cache|\.DS_Store|Thumbs\.db)/?$", x[3:].strip('"'))]
     if aside:
         out.append(f"{len(aside)} files are in no commit, also such that git was told to leave out: {', '.join(x[3:] for x in aside[:8])}")
     if D.git(root, "stash", "list")[1]:
         out.append("something is put aside in git (stash)")
-    if D.git(root, "ls-remote", "origin")[0]:
+    if D.git(root, "fetch", "-q", "--prune", "origin")[0]:        # what this folder believes about the internet may be old
         out.append("the copy on the internet does not answer")
-    elif D.git(root, "log", "--branches", "--tags", "HEAD", "--not", "--remotes", "--oneline")[1]:
+    elif D.git(root, "log", "--branches", "--tags", "HEAD", "--not", "--remotes=origin", "--oneline")[1]:
         out.append("it has commits that are not on the internet")
     return out
+
+
+BAN = re.compile(r"\b(never|not|don't|no one|nobody|only the reviewer|belongs to the reviewer|deny|denied|forbidden|off limits|keep out)\b|ممنوع|محظور|(?<!\w)(لا|ما)\s?ت(فتح|قر[أا]|لمس)|ملك المراجع|للمراجع (فقط|بس)", re.I)
+
+
+def uses(root: Path, name: str) -> list[str]:
+    """Where the project needs this folder. A line that only forbids opening it is no use of it: it may stand when the folder is gone."""
+    out = []
+    for x in D.mentions(root, name):
+        rows = (root / x.rsplit(":", 1)[0]).read_text(encoding="utf-8", errors="replace").splitlines()
+        hit = [i for i, line in enumerate(rows, 1) if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", line) and not BAN.search(line)]
+        if hit:
+            out.append(f"{x.rsplit(':', 1)[0]}:{hit[0]}")
+    return out
+
+
+def keep_history(root: Path) -> Path | None:
+    to = D.HOME / "old" / f"{root.name}-{time.strftime('%Y-%m-%d')}-{hashlib.sha256(str(root).encode()).hexdigest()[:4]}.bundle"
+    to.parent.mkdir(parents=True, exist_ok=True)
+    return None if D.git(root, "bundle", "create", str(to), "--all")[0] or D.git(root, "bundle", "verify", str(to))[0] else to
+
+
+def go(s, root: Path) -> None:
+    """Only the copy on this computer goes. What stands on the internet stays, so nobody has to show where each line went: that is asked when the
+    repository itself is given up. It loses nothing, so the owner is not asked; whatever could be lost stops it here."""
+    if not (root / ".git").is_dir():
+        D.die(f"{root} is no repository of its own, so nothing shows that it stands elsewhere. It stays.")
+    origin = D.git(root, "config", "remote.origin.url")[1]
+    known = {Path(x.rsplit("@", 1)[0] if not Path(x).exists() else x).resolve() for x in s.plan.get("names", {})} - {s.p.root.resolve(), s.p.main.resolve()}
+    places = {D.git(x, "config", "remote.origin.url")[1] for x in known if (x / ".git").exists()} | set(s.plan.get("origins", []))
+    if (root not in known and origin not in places) or origin == D.git(s.p.root, "config", "remote.origin.url")[1]:      # a second copy of the project itself is the owner's
+        D.die(f"{root} is not among the old places of the notes, and no second copy of one: it is not mine to take away.")
+    own = [x for y in D.registry().values() for x in (y.get("path"), y.get("notebook")) if x]
+    here = Path.cwd().resolve()
+    if root in (here, *here.parents) or any(root == Path(x).resolve() or root in Path(x).resolve().parents for x in own):
+        D.die(f"{root} stays: this chat, a project or a notebook stands in it.")
+    if (root / ".git" / "worktrees").is_dir() and any((root / ".git" / "worktrees").iterdir()):
+        D.die(f"{root} stays: other folders belong to it (git worktree list).")
+    kept = keep_history(root)
+    if not kept:
+        D.die(f"{root} stays: a whole copy of its history could not be made.")
+    lost = only_here(root)
+    if lost:
+        D.die(f"{root} stays: " + "; ".join(lost) + ".")
+    if not D.remove_tree(root):
+        D.die(f"{root} could not be removed whole, a program still has a file of it open. The owner closes it, then again.")
+    s.plan["origins"] = sorted(places | {origin})
+    s.save(f"{root.name} left this computer")
+    print(f"Gone from this computer: {root}. All of it was on the internet and stands there as before: {origin}. A whole copy of its history also lies in {kept}.\n"
+          "Tell the owner in one line. A line in the project that forbids opening it does no harm and may stay.\nEND")
 
 
 def leave(s, folder: str, why: str | None, ranges, order_check, gone: bool = False) -> None:
     """May the old place of the notes go? Only when each piece has a new home or is named as dropped, and a whole copy of its history is kept."""
     root = Path(folder).expanduser().resolve()
+    if gone:
+        return go(s, root)
     mine = {label for x, label in s.plan.get("names", {}).items() if Path(x.rsplit("@", 1)[0] if not Path(x).exists() else x) == root}
     files = [x for x in s.plan["files"] if any(x["src"].startswith(f"_outside/{m}/") for m in mine)]
     if not files:
@@ -429,7 +481,7 @@ def leave(s, folder: str, why: str | None, ranges, order_check, gone: bool = Fal
     others = [f.relative_to(root).as_posix() for f in D.walk(root) if f.relative_to(root).as_posix() not in read]
     for b, n in elsewhere(root, [x.rsplit("@", 1)[1] for x in s.plan.get("also", []) if x.startswith(f"{root.as_posix()}@")]):
         bad.append(f"branch {b} holds {n} notes that were not read")
-    named = [x for x in D.mentions(s.p.root, root.name) if not x.startswith(("docsAi/reports", "history/")) and
+    named = [x for x in uses(s.p.root, root.name) if not x.startswith(("docsAi/reports", "history/")) and
              not (x.startswith(".claude/settings") and any(w[2].resolve() == root for w in walls(s.p.root)))]       # the wall stands as long as the folder
     if named:
         bad.append(f"the project still names '{root.name}' in {', '.join(named[:12])}. A line that keeps builders out of it must name the new notebook, the others go")
@@ -438,9 +490,8 @@ def leave(s, folder: str, why: str | None, ranges, order_check, gone: bool = Fal
     if (root / ".git").exists():
         if dirty:
             bad.append(f"{len(dirty.splitlines())} files there are not committed")
-        bundle = D.HOME / "old" / f"{root.name}-{time.strftime('%Y-%m-%d')}.bundle"
-        bundle.parent.mkdir(parents=True, exist_ok=True)
-        if D.git(root, "bundle", "create", str(bundle), "--all")[0] or D.git(root, "bundle", "verify", str(bundle))[0]:
+        bundle = keep_history(root)
+        if not bundle:
             bad.append("a whole copy of its history could not be made")
         kept = f"Its whole history lies in one file on this computer: {bundle} (back with: git clone \"{bundle}\" <folder>)"
     print(f"# May {root} go?\nNotes: {len(files)}. {kept}")
@@ -449,16 +500,7 @@ def leave(s, folder: str, why: str | None, ranges, order_check, gone: bool = Fal
     if bad:
         print(f"\nNOT YET. It stays as it is: {len(bad)} reasons\n- " + "\n- ".join(bad) + "\nEND")
         raise SystemExit(1)
-    if gone:
-        here = Path.cwd().resolve()
-        lost = only_here(root) + (["this chat stands in it"] if root in (here, *here.parents) else [])
-        if lost:
-            D.die(f"{root} stays: " + "; ".join(lost) + ".")
-        if not D.remove_tree(root):
-            D.die(f"{root} could not be removed whole, a program still has a file of it open. The owner closes it, then again.")
-        print(f"\nGone from this computer: {root}. On the internet it stands as before. A deny line in the project's settings that named it may go now.\nEND")
-        return
-    print("\nThe folder on this computer: " + (f"when the new place has been tried, `collect leave \"{root.as_posix()}\" --gone` takes it away; the program asks the owner itself."
+    print("\nThe folder on this computer: " + (f"nothing of it is only there. `collect leave \"{root.as_posix()}\" --gone` takes it away, without a question."
           if not only_here(root) else "it stays, " + "; ".join(only_here(root)) + "."))
     print("\nEvery piece has a new home or is named as dropped. Next: a fresh chat must find the rules in the new place (step 5 of the large way). Then "
           "ask the owner for one yes: the old repository is set read-only on GitHub (gh repo archive), which can be taken back. Deleting it is "
@@ -532,7 +574,8 @@ def upload(a) -> None:
         if gh("api", f"repos/{full}", "--jq", ".full_name")[0] == 0:
             D.die(f"{full} exists already. Is it this one, from another computer? Then `git remote add origin` with its address. Otherwise --name <another>.")
         if not a.yes:
-            print(f"Ready: {count} commits, looked through for secrets: {len(hits)} places.\nAsk the owner one question: may I make a private repository on "
+            print(f"Ready: {count} commits, looked through for secrets: {len(hits)} places.\nDoes the guard run in this program? Then run the same command with --yes now: a box opens, and the box is the question. "
+                  f"No guard: ask the owner one question: may I make a private repository on "
                   f"your GitHub, {full}, where only you can see {what}, and keep it up to date by myself after each finished work?\n"
                   "After the yes: the same command with --yes. Until then nothing was sent.\nEND")
             return

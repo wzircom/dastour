@@ -6,9 +6,11 @@ The owner never types these commands; the agent does. `python dastour.py help` l
 from __future__ import annotations
 
 import argparse
+import contextlib
 import fnmatch
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import random
@@ -413,7 +415,7 @@ def facts(p: Project) -> list[str]:
         new = git(p.notebook, "rev-list", "--count", "HEAD", "--not", "--remotes=origin")[1]
         out.append(f"Private copy of the notebook on GitHub: {new} commits are not there yet (`dastour upload`)")
     else:
-        out.append("The notebook lies on this computer only. `dastour upload` can keep a private copy on GitHub; offer it once.")
+        out.append("The notebook lies on this computer only. `dastour upload --yes` keeps a private copy on GitHub; the box that opens is the question. Once only: write the owner's answer into STATE.md. Stands a no there? Then not again.")
     unread = [m for m in threads() if p.name in m["waiting"]]
     out.append(f"Messages from other projects that wait for an answer here: {len(unread)}" +
                "".join(f"\n  - {m['id']}: {m['title']} (from {m['last']})" for m in unread))
@@ -520,6 +522,8 @@ def cmd_try(a) -> None:
         found = judge_command(p, role, a.command, Path.cwd())
         found = found or shut_for(p, role, {"command": a.command, "code": "", "paths": [], "cwd": str(Path.cwd())})
         print(f"{role}: " + (f"{found[0]}: {found[1]}" if found else "goes through"))
+    beat = load(HOME / "heartbeat.json", {})
+    print("The guard was last seen working: " + "; ".join(f"{x}: {beat.get(x, 'never')}" for x in found_programs()))
 
 
 def sections(text: str) -> dict[str, str]:
@@ -613,6 +617,15 @@ def go_to(p: Project) -> str:
             f"from now on both words belong there. This chat can be closed.{said}")
 
 
+def lock_text(p: Project) -> str:
+    """The one message with which the owner opens the reviewer's notes themselves. No agent loosens a lock on itself."""
+    line = me() + f' adopt "{p.main}" --wall'
+    line = "```\n" + ("& " if os.name == "nt" and line.startswith('"') else "") + line + "\n```"
+    if p.arabic:
+        return f"ملاحظات المراجع في مشروع {p.main.name} مقفلة أمام كل المحادثات، حتى أمام المراجع نفسه. أنت وحدك تفتحها. شغّل هذا الأمر بضغطة واحدة:\n\n{line}\n\nبعد ذلك يقرؤها المراجع وحده، وتبقى مقفلة أمام الباني."
+    return f"The reviewer's notes in the project {p.main.name} are locked for every chat, also for the reviewer. Only you can open them. Start this command with one press:\n\n{line}\n\nAfter that only the reviewer reads them; the builder still cannot."
+
+
 def cmd_start(a) -> None:
     p = find_project()
     line = [Path.cwd().resolve(), *Path.cwd().resolve().parents]
@@ -663,11 +676,10 @@ def cmd_start(a) -> None:
         pen += lost
         way = large().note(sys.modules[__name__], p)
         if other().shut_out(p) and p.notebook.resolve() not in line and a.here in (None, "claude") and guard_today("claude"):
-            pen.append("FIRST: the settings of the project keep every chat out of the notebook, this one too. The guard of Dastour works here and can do that better, because it knows "
-                       "who the reviewer is. So before you read anything in the notebook: one line to the owner" + (
-                           ", in their dialect: «سيظهر لك سؤال الآن. ملاحظات المراجع مقفلة أمامي، ومن دونها لا أعرف أين توقفنا. هل تسمح لي وحدي بقراءتها؟»" if p.arabic else " what the question is for") +
-                       ", then `adopt --wall`; the program opens its box. After the yes everything works in this folder, for both words, and you go on here. Do they say no? Then the "
-                       f"reviewer's chat is opened in the folder {p.notebook}.")
+            pen.append("FIRST: the project keeps every chat out of the reviewer's notes, this one too, and opening them is the owner's own act: you do not run that command, also not "
+                       "after a yes. Send the owner this and nothing else, in their dialect, the command alone in a code block so that they can start it with one press, and end your turn:\n\n" +
+                       lock_text(p) + ("\n\nثم اكتب لي: تم." if p.arabic else "\n\nThen write to me: done.") +
+                       f"\n\nAfter their word run `start reviewer` again, commit .claude/settings.json by name, and go on. They would rather not? Then the reviewer's chat is opened in the folder {p.notebook}.")
         elif other().shut_out(p) and p.notebook.resolve() not in line and a.here in (None, "claude"):
             pen.append(f"WARNING: this chat stands in the project, whose settings keep every chat out of the notebook. Tell the owner in one line to open a new chat in the "
                        f"folder {p.notebook} and write the word there. Do nothing else here.")
@@ -939,9 +951,9 @@ def cmd_adopt(a) -> None:
         print(other().safe_point(Project(name, reg[name])), end="\n")
         print((f"{name} belongs to {lead} now: one reviewer, one notebook, a builder of its own.\n" if lead else "") + f"Notebook: {book}\nCopied untouched into its archive: {n} notes. The project was not changed.")
         if other().walls(root):
-            print("WALL: the settings of the project keep its chats, this one too, out of a reviewer's files. Next: `adopt --wall`. Before it tell the owner in one line what "
-                  "the box is for that will open: the old settings stop every chat here from the reviewer's files; after their yes only the reviewer's chat may read them, "
-                  f"a builder still may not. Do they say no? Then everything stays, and the reviewer's chat is opened in the folder {book}.")
+            print("WALL: the project keeps its chats, this one too, out of a reviewer's files. Opening them is the owner's own act: you do not run that command, also not after a yes. Is the "
+                  "guard at work here today (`start` says so)? Then send the owner this, in their dialect, the command alone in a code block, and wait for their word; after it run "
+                  f"`start reviewer` again:\n\n{lock_text(Project(name, reg[name]))}\n\nThey would rather not, or no guard works here? Everything stays, and the reviewer's chat is opened in the folder {book}.")
         if why:
             print(f"LIVE: a push to {', '.join(names) or 'the main version'} seems to update something that runs ({why[0]}). The guard asks before each push to "
                   f"{', '.join(reg[name]['publish'])}. Is it another branch? `adopt --write --publish <names>`.")
@@ -949,14 +961,21 @@ def cmd_adopt(a) -> None:
             print("Not copied, because they may hold a secret: " + ", ".join(sorted(risky)))
         p = Project(name, reg[name])
     if a.wall:
-        if load(HOME / "heartbeat.json", {}).get("claude") != now()[:10]:
+        ar = p.arabic
+        if not other().walls(p.root):
+            print("الملاحظات مفتوحة للمراجع من قبل، ولا يلزم شيء. ارجع إلى المحادثة واكتب: تم." if ar else "The notes are open to the reviewer already. Go back to the chat and write: done.")
+            return
+        if not guard_today("claude"):
+            if ar:
+                print("لم أفتح الملاحظات، لأن حماية دستور لم تعمل اليوم في Claude، ومن دونها يقرؤها الباني أيضًا. لم يتغير شيء. ارجع إلى المحادثة واكتب: لم تُفتح.\n")
             die("the guard was not seen working in Claude today, so nothing would keep builders out. The settings stay as they are. The other way: the reviewer's chat is "
                 f"opened in the folder {p.notebook}.")
         shut = other().open_wall(p)
         reg[p.name]["shut"] = sorted({*reg[p.name].get("shut", []), *map(str, shut)})
         save(HOME / "projects.json", reg)
         commit(p.notebook, "the wall of the settings became one of the guard")
-        print(f"Changed: the deny lines for {', '.join(map(str, shut)) or 'nothing'} are out of the settings of the project (the file before lies in the notebook, archive/first-copy). "
+        print("فتحتُ الملاحظات للمراجع وحده، وتبقى مقفلة أمام الباني. ارجع إلى المحادثة واكتب: تم.\n" if ar else "The notes are open to the reviewer only. Go back to the chat and write: done.\n")
+        print(f"For the agent. Changed: the deny lines for {', '.join(map(str, shut)) or 'nothing'} are out of the settings of the project (the file before lies in the notebook, archive/first-copy). "
               + (f"Commit .claude/settings.json by name now. The reviewer's chat and the builder's chat are both opened in {p.main} from now on; does a text of the project or the notebook "
                  "send the reviewer to another folder? Correct it. " if p.written else "It is part of the commit that `adopt --write` asks for later. ") + "From now on the guard keeps every chat out of there and out of the notebook, except the reviewer's, in all programs in which it runs. Now run `start reviewer` "
               "again, so that this chat is known as the reviewer's; then go on.")
@@ -1673,9 +1692,8 @@ def judge_command(p: Project, role: str, command: str, at: Path, depth: int = 0)
                            "This changes the guard of Dastour in the settings of the owner's programs.")
         if "dastour.py" in " ".join(w) and "upload" in w and "--yes" in w:
             return "ask", "يريد المراجع حفظ نسخة من ملاحظاته في حسابك على موقع GitHub، ولن يراها غيرك. إذا رفضت، يستمر العمل كالمعتاد وتبقى الملاحظات على جهازك." if p.arabic else "This makes a private repository on the owner's GitHub."
-        if "dastour.py" in " ".join(w) and "leave" in w and "--gone" in w:
-            return "ask", ("يريد المراجع حذف مجلد الملاحظات القديمة من جهازك، بعد أن نقل كل ما فيه. تبقى نسخته على الإنترنت كما هي." + UNSURE if p.arabic else
-                           "This removes the folder with the old notes from this computer. Its copy on the internet stays.")
+        if "dastour.py" in " ".join(w) and "leave" in w and "--gone" in w and role == "builder":        # for the reviewer the program itself sees that nothing is lost
+            return "deny", "What belongs to the reviewer is put away by the reviewer."
         if "dastour.py" in " ".join(w) and "adopt" in w and "--wall" in w:
             if p.arabic and other().shut_out(p):
                 return "ask", "ملاحظات المراجع مقفلة أمام كل المحادثات في هذا المشروع، ومنها محادثة المراجع نفسه. إذا وافقت، يقرؤها المراجع وحده، وتبقى مقفلة أمام الباني. إذا رفضت، تبقى كما هي، ويخبرك المراجع بما تفعله."
@@ -1845,6 +1863,9 @@ def judge_tool(p: Project, e: dict) -> tuple[str, str] | None:
 
 GAP = re.compile(r"(اللي|حاجات)?\s*(لسه\s*)?ما\s?(ا?تراجعش|راجعتوش)|ما\s?لم\s+(أ|ا|ي)(فحص|راجع)|not checked", re.I)
 DONE = re.compile(r"(?<!\w)(خلصت|خلصنا|كله تمام|كل حاجة تمام|كل حاجة خلصت|انتهيت|انتهى العمل|اكتمل كل شيء|اترتّ?ب|all done|everything is done|is finished)(?!\w)", re.I)
+# A closing question that hands the reviewer's own work back, and the words that make a question really the owner's.
+HANDED_BACK = re.compile(r"(?<!\w)([أا]حفظ\w*|[أا]رفع\w*|[أا]سج[ّ]?ل\w*|[أا]كتب\w*|[أا]كم[ّ]?ل|[أا]بدأ|[أا]نض[ّ]?ف\w*|[أا]رت[ّ]?ب\w*|commit|push|save|note it|write it down|go on|continue|start|tidy up|clean up)(?!\w)", re.I)
+THEIRS = re.compile(r"النسخة الأساسية|(?<!\w)(main|public|publish|release|delete|pay|buy|money|customers?|users?|عام|انشر|[أا]نشر\w*|نشر|للناس|الناس|زب[او]\w*|العملاء|عميل|حساب\w*|GitHub|فلوس|أدفع|دفع|أحذف\w*|حذف|نهائي\w*|شكل|لون|زر|صفحة|account)(?!\w)", re.I)
 GAP_LINE = {True: "ما لم أفحصه:", False: "Not checked:"}
 
 
@@ -1857,6 +1878,10 @@ def judge_stop(p: Project, e: dict) -> str | None:
     if s.get("project") == p.name and pen and pen["session"] != e["session"]:
         return None                         # another chat has the pen: this one must not touch the notebook any more
     wrong, last = [], e["last"]
+    end = (last.strip().splitlines() or [""])[-1]
+    if s["role"] == "reviewer" and re.search(r"[؟?]\W*$", end) and HANDED_BACK.search(end) and not THEIRS.search(end):
+        wrong.append("The last line asks the owner about something that is yours (rule 3.5): nothing goes out to people, nothing is lost, it costs nothing, and "
+                     "nobody sees a difference. Decide it, do it, and say so in one line without a question. Is it one of those after all? Then send the message once more.")
     plain = re.sub(r"```.*?```|`[^`]*`|https?://\S+|«[^»]*»", " ", last, flags=re.S)
     letters = re.findall(r"[^\W\d_]", plain)
     if p.arabic and len(letters) > 40 and sum("\u0600" <= c <= "\u06ff" for c in letters) < len(letters) * 0.5:
@@ -1988,6 +2013,15 @@ def title_for(p: Project, e: dict, event: dict) -> str | None:
 
 def cmd_hook(a) -> None:
     """Never breaks the owner's work: if the guard itself fails, it lets pass, writes that down, and `start` shows it."""
+    if a.program != "antigravity":
+        return judge_event(a)
+    # Antigravity wants an answer each time: without one, some versions refuse the call. "allow" there approves nothing, its own checks follow.
+    with contextlib.redirect_stdout(io.StringIO()) as said:
+        judge_event(a)
+    print(said.getvalue().strip() or ('{"decision": "allow"}' if a.event == "tool" else "{}"))
+
+
+def judge_event(a) -> None:
     try:
         event = json.loads(sys.stdin.buffer.read().decode("utf-8-sig") or "{}")
         e = {**norm(event), "program": a.program}
@@ -2279,7 +2313,7 @@ def after_check(chosen: list[str], left: dict) -> list[str]:
         if left.get(program, "-")[0] != "guard":
             r = subprocess.run(f"{me()} hook {program} tool", shell=True, input="{}", capture_output=True, text=True,
                                cwd=Path.home())
-            if r.returncode or r.stdout.strip() or r.stderr.strip():
+            if r.returncode or r.stdout.strip() not in ("", '{"decision": "allow"}') or r.stderr.strip():
                 wrong.append(f"the guard does not start as {PROGRAMS[program]} would call it: "
                              f"{(r.stderr or r.stdout).strip()[-200:]}")
     return wrong
@@ -2362,6 +2396,8 @@ def cmd_install(a) -> None:
         print("- no project is touched, nothing is sent, nothing starts by itself with the computer")
         print("\nNow say this to the owner, in one message, in their language if it is not Arabic, and wait for their yes. Does it "
               "not fit the list above? Then correct it first.\n")
+        if old and find_project() and guard_today(a.here):
+            print("[In this chat the program opens a box when the install begins, and the box is the question. So send this message, and run the command without waiting.]")
         if old and not plan:
             print(f"سأحدّث دستور في مجلده، وأحتفظ بالنسخة السابقة بجانبه. لن أغيّر إعدادات برامجك، ولن ألمس مشاريعك.{later} هل أكمل؟")
             return
@@ -2406,6 +2442,11 @@ def cmd_install(a) -> None:
     # Codex is the only one that stays silent when something has to be pressed, so it is named from every program.
     print((PRESS[a.here] if a.here else "إذا سألك البرنامج هل تثق بمجلد مشروعك، أو سألك عن سطر فيه كلمة dastour، فوافق.") +
           ("\n" + PRESS["codex"] if "codex" in chosen and a.here != "codex" else ""))
+    if a.here == "claude" and guard_today("claude"):             # they are at the keyboard now; so no later chat meets the lock
+        for name, x in registry().items():
+            p = Project(name, x)
+            if p.lead == name and p.root.exists() and other().shut_out(p):
+                print(lock_text(p))
     print(line)
 
 
@@ -2464,7 +2505,7 @@ def main() -> None:
         o("--publish", help="names of the main versions, with commas; otherwise main,master"),
         o("--chats", type=int, help="how many reviewer chats the project had before Dastour; the next one counts on"),
         o("--join", help="this folder is linked to that project (its short name): one notebook and one reviewer for both"),
-        o("--wall", action="store_true", help="after the owner's yes: the old settings shut the reviewer's files for every chat; now the guard shuts them for all but the reviewer"),
+        o("--wall", action="store_true", help="started by the owner themselves, never by an agent: the old settings shut the reviewer's files for every chat; now the guard shuts them for all but the reviewer"),
         o("--write", action="store_true", help="after the owner's yes: also docsAi/ and a part in AGENTS.md"))
     add("read", cmd_read, "read a file in parts and count what was read", o("file", nargs="?"),
         o("--from", dest="start", type=int, default=1), o("--status", action="store_true"))
@@ -2474,7 +2515,7 @@ def main() -> None:
             ("search", "plan: only lines with telling words"), ("skip", "plan: do not read"), ("why", "plan: the reason for less than whole"),
             ("lists", "plan: the living lists of ideas and owed work"), ("topic", "compare, judge, merge: which topic"),
             ("file", "save, judge: the lines stand in this file, not on standard input"))),
-        o("--gone", action="store_true", help="leave: take the old folder off this computer, when nothing of it is only there"),
+        o("--gone", action="store_true", help="leave: take the old folder off this computer: at once, when all of it is on the internet; no question, no list"),
         o("--portion", type=int, help="save: a portion that is saved already"), o("--part", type=int, default=1, help="compare: which part"))
     add("order", cmd_large, "many old rules: every piece gets its new place, and it is checked",
         o("what", choices=["files", "next", "rows", "check", "switch"]), o("rest", nargs="*"), o("--topic"), o("--file"),

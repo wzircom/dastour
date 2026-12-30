@@ -77,6 +77,10 @@ class Base(unittest.TestCase):
         code, out = self.run_("hook", program, event, stdin=json.dumps({"cwd": str(self.p), **data}))
         self.assertEqual(code, 0)
         self.assertFalse((Path(self.env["DASTOUR_HOME"]) / "errors.log").exists())
+        if program == "antigravity":            # an answer each time, and one that approves nothing
+            self.assertTrue(out.strip())
+            if json.loads(out) in ({"decision": "allow"}, {}):
+                return {}
         return json.loads(out) if out.strip() else {}
 
 
@@ -678,11 +682,16 @@ class OneFolder(Base):
         do("start reviewer", "in the project", self.p)
         out = self.run_("start", "reviewer", "--here", "claude")[1]
         self.assertIn("MOVED: the notebook lies", out)
-        self.assertIn("FIRST: the settings", out)
+        self.assertIn("FIRST: the project keeps", out)          # one message, ready to send, and the owner starts the command
+        self.assertIn(f'adopt "{self.p}" --wall\n```', out)
+        self.assertIn("شغّل هذا الأمر بضغطة واحدة", out)
+        self.assertIn("شغّل هذا الأمر بضغطة واحدة", self.run_("install", "--here", "claude")[1] if (self.top / "home/.claude").mkdir(exist_ok=True) is None else "")
         self.assertEqual((len(deny()), ".dastour/**" in " ".join(deny()), "shop-dastour" in " ".join(deny())), (2, True, False))
         self.assertIn("ملاحظات المراجع مقفلة", json.dumps(do("adopt --wall", "in the project", self.p), ensure_ascii=False))
         out = self.run_("adopt", "--wall")[1]
+        self.assertTrue(out.lstrip().startswith("فتحتُ الملاحظات للمراجع وحده"), out)
         self.assertIn(f"both opened in {self.p}", out)
+        self.assertTrue(self.run_("adopt", "--wall")[1].lstrip().startswith("الملاحظات مفتوحة"))
         self.assertEqual(deny(), [])
         do("start reviewer", "in the project", self.p)
         self.assertNotIn("FIRST:", self.run_("start", "reviewer", "--here", "claude")[1])
@@ -716,7 +725,7 @@ class OneFolder(Base):
         (old / ".git/info/exclude").write_text("*.key\n", encoding="utf-8")
         (old / "x.key").write_text("x", encoding="utf-8")
         self.assertIn("told to leave out", lost())
-        self.assertEqual(self.hook("claude", "tool", {"tool_name": "Bash", "tool_input": {"command": f'python "{APP}" collect leave "{old}" --gone'}})["hookSpecificOutput"]["permissionDecision"], "ask")
+        self.assertFalse(self.hook("claude", "tool", {"tool_name": "Bash", "tool_input": {"command": f'python "{APP}" collect leave "{old}" --gone'}}))
 
     def test_the_owner_hears_of_it_before_an_update(self):
         self.old_way()
@@ -1412,8 +1421,10 @@ class OtherWay(Base):
             return json.loads(r.stdout)["hookSpecificOutput"]["permissionDecision"] if r.stdout else "free"
         start = f'python "{APP}" start reviewer'
         self.run_("start", "reviewer")
-        self.assertIn("Next: `adopt --wall`", self.run_("adopt")[1])
-        self.assertNotEqual(self.run_("adopt", "--wall")[0], 0)                  # the guard was not seen yet
+        self.assertIn("the owner's own act", self.run_("adopt")[1])
+        code, out = self.run_("adopt", "--wall")
+        self.assertNotEqual(code, 0)                    # the guard was not seen yet
+        self.assertTrue(out.lstrip().startswith("لم أفتح الملاحظات"), out)
         self.assertEqual(ask(start), "free")
         self.assertEqual(ask(f'python "{APP}" adopt --wall'), "ask")
         code, out = self.run_("adopt", "--wall")
@@ -1501,6 +1512,59 @@ class OtherWay(Base):
         self.assertIn("builder: deny", self.run_("try", "cat ../.dastour/shop/CHECKS.md")[1])
         self.assertTrue((self.old / "RULES.md").exists())
 
+    def test_a_copy_on_this_computer_goes_without_a_question(self):
+        """All of it is on the internet: no list of lines, and a ban that names the folder is no use of it."""
+        up, second = self.top / "up.git", self.top / "second copy"
+        git(self.top, "init", "-q", "--bare", "-b", "main", str(up))
+        git(self.old, "remote", "add", "origin", str(up))
+        git(self.old, "push", "-q", "-u", "origin", "HEAD:main")
+        git(self.top, "clone", "-q", str(up), str(second))
+        self.file("AGENTS.md", f"You build. Never open ../{self.old.name}, it belongs to the reviewer.\n")
+        self.save("ban")
+        self.run_("adopt")
+        gone = lambda x, **k: self.run_("collect", "leave", str(x), "--gone", **k)  # noqa: E731
+        self.assertIn("not among the old places", gone(second)[1])
+        self.assertEqual(self.run_("collect", "plan", "--also", str(self.old))[0], 0)
+        (self.old / "late.txt").write_text("x", encoding="utf-8")
+        self.assertIn("in no commit", gone(self.old)[1])
+        git(self.old, "add", "-A")
+        git(self.old, "commit", "-q", "-m", "late")
+        self.assertIn("not on the internet", gone(self.old)[1])
+        git(self.old, "push", "-q", "origin", "HEAD:main")
+        self.assertIn("not among the old places", gone(self.p)[1])
+        git(self.p, "remote", "add", "origin", str(up))
+        self.assertIn("not among the old places", gone(self.old)[1])            # a second copy of the project itself is no old notes
+        git(self.p, "remote", "remove", "origin")
+        self.assertTrue((self.old / "RULES.md").exists())
+        self.assertNotIn("AGENTS.md", self.run_("collect", "leave", str(self.old))[1])
+        code, out = gone(self.old)
+        self.assertEqual(code, 0, out)
+        self.assertFalse(self.old.exists())
+        self.assertEqual(gone(second)[0], 0)
+        self.assertFalse(second.exists())
+        kept = sorted((self.top / "home/.dastour/old").glob("*.bundle"))
+        self.assertEqual(len(kept), 2)
+        git(self.top, "clone", "-q", next(str(x) for x in kept if x.name.startswith(self.old.name)), str(self.top / "back"))
+        self.assertTrue((self.top / "back" / "late.txt").exists())
+        for role, answer in (("reviewer", False), ("builder", True)):
+            self.hook("claude", "tool", {"session_id": role, "tool_name": "Bash", "tool_input": {"command": f'python "{APP}" start {role}'}})
+            self.assertEqual(bool(self.hook("claude", "tool", {"session_id": role, "tool_name": "Bash", "tool_input": {"command": f'python "{APP}" collect leave x --gone'}})), answer)
+
+    def test_a_question_that_hands_the_work_back(self):
+        self.run_("adopt")
+        n = 0
+
+        def end(text, role="reviewer"):
+            nonlocal n
+            n += 1
+            self.hook("claude", "tool", {"session_id": f"q{n}", "tool_name": "Bash", "tool_input": {"command": f'python "{APP}" start {role}'}})
+            return "yours (rule 3.5)" in json.dumps(self.hook("claude", "stop", {"session_id": f"q{n}", "last_assistant_message": text}))
+        for x in ("راجعت الرسالة، ومفيش حاجة تتغير.\n\nأحفظ رسالة مراجع البرنامج وأرفعها على `work`؟", "The message is read.\n\nShall I commit and push it?", "خلصت الخطوة الأولى. أكمل؟"):
+            self.assertTrue(end(x), x)
+        for x in ("أرفع الشغل على النسخة الأساسية؟", "أنشره للناس دلوقتي؟", "تحب الزر أخضر ولا أزرق؟", "أحذف الملف نهائيًا؟ مالوش نسخة تانية، وأحفظ الباقي؟", "حفظت الرسالة ورفعتها.", "Shall I put it on main and push?"):
+            self.assertFalse(end(x), x)
+        self.assertFalse(end("أحفظها؟", "builder"))
+
     def test_old_rules_do_not_load_from_the_archive(self):
         self.file("AGENTS.md", "Old order: push at once.\n")
         self.file("docs/CLAUDE.md", "Old order two.\n")
@@ -1540,7 +1604,7 @@ sys.exit(1)
         self.assertIn("the words of the commit", out)
         self.assertNotIn("abcd1234efgh", out)
         git(book, "reset", "-q", "--hard", "HEAD~1")
-        self.assertIn("Ask the owner one question", self.run_("upload", env=more)[1])
+        self.assertIn("ask the owner one question", self.run_("upload", env=more)[1])
         self.assertFalse(state.exists())
         code, out = self.run_("upload", "--yes", env=more)
         self.assertEqual(code, 0, out)
