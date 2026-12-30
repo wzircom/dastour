@@ -1,0 +1,33 @@
+name: مشكلة / Problem
+description: حاجة مااشتغلتش زي ما المفروض / Something did not work as it should
+body:
+  - type: markdown
+    attributes:
+      value: |
+        من فضلك ماتلزقش مفاتيح أو كلمات سر أو ملفات خاصة.
+        Please paste no keys, passwords or private files.
+  - type: textarea
+    id: what
+    attributes:
+      label: حصل إيه، وكنت مستني إيه؟ / What happened, and what did you expect?
+    validations:
+      required: true
+  - type: dropdown
+    id: system
+    attributes:
+      label: النظام / System
+      options: [Windows, macOS, Linux]
+    validations:
+      required: true
+  - type: dropdown
+    id: program
+    attributes:
+      label: البرنامج / Program
+      options: [Claude, Codex, Antigravity, Hermes]
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: نسخة دستور / Version of Dastour
+      placeholder: 0.1.0
