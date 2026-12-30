@@ -140,7 +140,7 @@ def keep_out(p) -> list[str]:
         data = json.loads(small_text(f))
         deny = data["permissions"]["deny"]
         verbs = [v for v in ("Read", "Edit", "Write") if any(str(x).startswith(v + "(") for _, x, _ in walls(p.root))]
-        new = [x for x in (f"{v}({wall_for(p.notebook)})" for v in verbs) if x not in deny]
+        new = [x for x in (f"{v}({wall_for(p.zone)})" for v in verbs) if x not in deny]
         if new:
             data["permissions"]["deny"] = deny + new
             D.save(f, data)
@@ -152,7 +152,128 @@ def keep_out(p) -> list[str]:
 
 
 def shut_out(p) -> bool:
-    return any(folder.resolve() == p.notebook.resolve() for _, _, folder in walls(p.root))
+    return any(folder.resolve() in (p.notebook.resolve(), *p.notebook.resolve().parents) for _, _, folder in walls(p.root))
+
+
+# ---------------------------------------------------------------- one folder for all notebooks
+def old_places() -> list[str]:
+    """Projects whose notebook still stands among the owner's projects, as <project>-dastour."""
+    reg = D.registry()
+    return [k for k, x in reg.items() if x.get("lead", k) == k and Path(x["notebook"]).name.endswith("-dastour") and
+            Path(x["notebook"]).parent == Path(x["path"]).parent and Path(x["notebook"]).parent.name != ".dastour"]
+
+
+def listing(root: Path) -> dict[str, str]:
+    out = {}
+    for d, dirs, files in os.walk(D.far(root)):
+        for f in files:
+            x = Path(d) / f
+            out[os.path.relpath(x, D.far(root))] = hashlib.sha256(D.far(x).read_bytes()).hexdigest()
+        for f in dirs:
+            out[os.path.relpath(Path(d) / f, D.far(root)) + os.sep] = "folder"
+    return out
+
+
+def journal(p) -> Path:
+    return D.HOME / "moves" / f"{D.slug(p.lead)}.json"
+
+
+def mend(p) -> None:
+    """A move broke off in the short moment between two names: the old place holds again, as if nothing had been."""
+    d = D.load(journal(p), {})
+    if d and time.time() - journal(p).stat().st_mtime > 5 and p.notebook == Path(d["old"]) and Path(d["old"] + ".going").exists():
+        os.rename(d["old"] + ".going", d["old"])
+
+
+def finish(p, d: dict) -> list[str]:
+    """The registry names the new place. What still speaks of the old one, and the old folder itself. May run again and again."""
+    old, new, reg, out = Path(d["old"]), Path(d["new"]), D.registry(), []
+    zone = D.Project(p.lead, reg[p.lead]).zone
+    for name, entry in reg.items():
+        if entry["notebook"] != str(new):
+            continue
+        root = Path(entry["path"])
+        for f in (root / ".claude/settings.json", root / ".claude/settings.local.json"):
+            same = {line for g, line, folder in walls(root) if g == f and os.path.normcase(os.path.normpath(folder)) == os.path.normcase(os.path.normpath(old))}
+            if same:                        # in whatever spelling: with ~, over .., or with a drive
+                data = json.loads(small_text(f))
+                deny = [f"{x.split('(')[0]}({wall_for(zone)})" if x in same else x for x in data["permissions"]["deny"]]
+                data["permissions"]["deny"] = list(dict.fromkeys(deny))
+                D.save(f, data)
+                out.append(f"In {name}, {f.relative_to(root).as_posix()}: the line that keeps chats out of the notebook names the new place now. Commit it by name.")
+        still = [x for x in D.mentions(root, old.name) if not x.startswith(("history/", "docsAi/reports"))]
+        if still:
+            out.append(f"In {name} these files still name {old.name}; correct them: {', '.join(still[:12])}")
+    notes = [x.relative_to(new).as_posix() for x in D.walk(new) if x.suffix == ".md" and "archive" not in x.relative_to(new).parts and old.name in D.text_of(x)]
+    if notes:
+        out.append(f"In the notebook these files still name the old place {old.name}; correct them: {', '.join(notes[:12])}")
+    pen, pen_now = D.pen_file(p, "reviewer", old), D.pen_file(p, "reviewer", new)
+    if pen.exists() and not pen_now.exists():
+        os.replace(pen, pen_now)
+    going = Path(d["old"] + ".going")
+    if going.exists() and not D.remove_tree(going):
+        return out + [f"The old folder could not be removed whole, a program still has a file of it open: {going}. It is not used any more; the next `start` tries again."]
+    journal(p).unlink(missing_ok=True)
+    return out
+
+
+def move(p) -> list[str]:
+    """The notebook goes from <project>-dastour into the one folder .dastour. Copied, compared file by file, and only then the old one goes."""
+    d, reg = D.load(journal(p), {}), D.registry()
+    if d and reg[p.lead]["notebook"] == d["new"]:
+        return finish(p, d)
+    if p.lead not in old_places():
+        return []
+    old, new = p.notebook, D.place_for(Path(reg[p.lead]["path"]))
+    stays = f"NOT MOVED: the notebook stays at {old} for now and holds as before. "
+    here, pen = Path.cwd().resolve(), D.load(D.pen_file(p, "reviewer"), {})
+    if old.resolve() in (here, *here.parents):
+        return [stays + "This chat stands in that very folder, so it cannot move now. The next reviewer chat that is opened in the project itself moves it. " +
+                (D.go_to(p) if D.guard_today(None) else "")]
+    before = pen.get("before") or {}
+    if not pen.get("session") and before and time.time() - before["at"] < 900:
+        return [stays + "Another reviewer chat was at work a few minutes ago, and no guard runs here that would stop it. The next `start` tries again."]
+    if D.git(old, "status", "--porcelain")[1] or not D.head_of(old):
+        return [stays + "Something in it is not committed."]
+    coming = new.with_name(new.name + ".coming")
+    if new.exists() and (not new.is_dir() or any(new.iterdir())):
+        if d.get("new") != str(new):
+            return [stays + f"{new} is there already and is not empty. Look what it is; do not delete it without the owner."]
+        D.remove_tree(new)                  # our own copy from a try that broke off; the old place is still the one that holds
+    D.save(journal(p), {"old": str(old), "new": str(new)})
+    try:
+        D.remove_tree(coming)
+        first = listing(old)
+        coming.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copytree(D.far(old), D.far(coming), symlinks=True)
+        if listing(coming) != first:
+            raise OSError("the copy is not equal to the original")
+        if new.exists():
+            new.rmdir()
+        os.rename(coming, new)
+        if D.head_of(new) != D.head_of(old) or D.git(new, "status", "--porcelain")[1] or D.git(new, "fsck", "--no-dangling")[0]:
+            raise OSError("git does not find the copy whole")
+        if listing(old) != first:
+            raise OSError("something was written into the old place meanwhile")
+        os.utime(journal(p))
+        os.rename(old, str(old) + ".going")             # Windows refuses this while any program has a file of it open
+    except (OSError, shutil.Error) as x:
+        D.remove_tree(coming)
+        D.remove_tree(new)
+        journal(p).unlink(missing_ok=True)
+        return [stays + f"Reason: {getattr(x, 'strerror', None) or x}. Nothing is lost. If a program still has a file of it open, the owner closes it, and the next `start` tries again."]
+    zone = D.Project(p.lead, {**reg[p.lead], "notebook": str(new)}).zone
+    for entry in reg.values():
+        if entry["notebook"] == str(old):
+            entry["notebook"] = str(new)
+            entry["former"] = sorted({*entry.get("former", []), str(old)})
+            if entry.get("shut"):
+                entry["shut"] = sorted({str(zone) if x == str(old) else x for x in entry["shut"]})
+    D.save(D.HOME / "projects.json", reg)
+    D.hide_from_git(new.parent)
+    return [f"MOVED: the notebook lies in {new} now, {sum(v != 'folder' for v in first.values())} files compared one by one, history and the address on GitHub included. "
+            "Say it to the owner in one line: their folder with the projects is clean, the reviewer's notes of all projects lie in the one folder .dastour there. Both words are written in the folder of the project."] + finish(
+                p, {"old": str(old), "new": str(new)})
 
 
 def present(root: Path) -> list[str]:
@@ -242,7 +363,7 @@ def about(root: Path) -> list[str]:
         out += ["\n## LIVE: a push or a merge seems to update something that runs. " +
                 ("Versions: " + ", ".join("every branch" if x == "*" else x for x in names) if names else "Find out on which branch"),
                 *("- " + x for x in why[:20]), "Never push or merge there before the owner's yes to exactly that. Work on a branch of its own."]
-    near = [x for x in sorted(root.parent.iterdir()) if x != root and re.search(r"review|مراجع|hand[ _-]?(over|off)|تسليم", x.name, re.I) and not x.name.endswith("-dastour")
+    near = [x for x in sorted(root.parent.iterdir()) if x != root and re.search(r"review|مراجع|hand[ _-]?(over|off)|تسليم", x.name, re.I) and not x.name.endswith(("-dastour", ".going"))
             and (x.is_dir() or x.suffix.lower() in D.NOTE_EXT)] if root.parent != root else []
     if near:
         out += ["\n## Beside this folder, by the name perhaps notes of an earlier reviewer. Ask the owner whether they belong to it", *("- " + x.as_posix() for x in near[:12])]
@@ -268,7 +389,24 @@ def about(root: Path) -> list[str]:
 
 
 # ---------------------------------------------------------------- an old repository of notes is given up
-def leave(s, folder: str, why: str | None, ranges, order_check) -> None:
+def only_here(root: Path) -> list[str]:
+    """What would be lost if this folder went from the computer."""
+    if not (root / ".git").exists():
+        return ["it has no git, so this folder is the only copy"]
+    out = []
+    aside = D.git(root, "status", "--porcelain", "--ignored")[1].splitlines()
+    if aside:
+        out.append(f"{len(aside)} files are in no commit, also such that git was told to leave out: {', '.join(x[3:] for x in aside[:8])}")
+    if D.git(root, "stash", "list")[1]:
+        out.append("something is put aside in git (stash)")
+    if D.git(root, "ls-remote", "origin")[0]:
+        out.append("the copy on the internet does not answer")
+    elif D.git(root, "log", "--branches", "--tags", "HEAD", "--not", "--remotes", "--oneline")[1]:
+        out.append("it has commits that are not on the internet")
+    return out
+
+
+def leave(s, folder: str, why: str | None, ranges, order_check, gone: bool = False) -> None:
     """May the old place of the notes go? Only when each piece has a new home or is named as dropped, and a whole copy of its history is kept."""
     root = Path(folder).expanduser().resolve()
     mine = {label for x, label in s.plan.get("names", {}).items() if Path(x.rsplit("@", 1)[0] if not Path(x).exists() else x) == root}
@@ -311,6 +449,17 @@ def leave(s, folder: str, why: str | None, ranges, order_check) -> None:
     if bad:
         print(f"\nNOT YET. It stays as it is: {len(bad)} reasons\n- " + "\n- ".join(bad) + "\nEND")
         raise SystemExit(1)
+    if gone:
+        here = Path.cwd().resolve()
+        lost = only_here(root) + (["this chat stands in it"] if root in (here, *here.parents) else [])
+        if lost:
+            D.die(f"{root} stays: " + "; ".join(lost) + ".")
+        if not D.remove_tree(root):
+            D.die(f"{root} could not be removed whole, a program still has a file of it open. The owner closes it, then again.")
+        print(f"\nGone from this computer: {root}. On the internet it stands as before. A deny line in the project's settings that named it may go now.\nEND")
+        return
+    print("\nThe folder on this computer: " + (f"when the new place has been tried, `collect leave \"{root.as_posix()}\" --gone` takes it away; the program asks the owner itself."
+          if not only_here(root) else "it stays, " + "; ".join(only_here(root)) + "."))
     print("\nEvery piece has a new home or is named as dropped. Next: a fresh chat must find the rules in the new place (step 5 of the large way). Then "
           "ask the owner for one yes: the old repository is set read-only on GitHub (gh repo archive), which can be taken back. Deleting it is "
           "the owner's own act, later; Dastour never does it and never asks for it. The file with the history stays on this computer and is "
@@ -375,6 +524,8 @@ def upload(a) -> None:
         full = m[1]
     else:
         plain = re.sub(r"[^A-Za-z0-9._-]+", "-", a.name or where.name).strip("-.")
+        if not a.project and not a.name and plain and not plain.endswith("-dastour"):
+            plain += "-dastour"             # on GitHub it stands beside the project, so there the name says what it is
         name = plain if re.search(r"[A-Za-z0-9]{2}", plain) else "project" + ("" if a.project else "-dastour")
         login = gh("api", "user", "--jq", ".login")[1]
         full = f"{login}/{name}"

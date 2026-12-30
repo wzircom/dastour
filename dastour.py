@@ -27,7 +27,7 @@ HOME = Path(os.environ.get("DASTOUR_HOME") or Path.home() / ".dastour")
 VERSION = (APP / "VERSION").read_text(encoding="utf-8").strip()
 STATE_LIMIT = 8 * 1024
 CHUNK_LINES, CHUNK_BYTES = 600, 24_000
-SKIP_DIRS = {".git", "history", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", "target", ".next",
+SKIP_DIRS = {".git", ".dastour", "history", "node_modules", ".venv", "venv", "__pycache__", "dist", "build", "target", ".next",
              ".idea", ".vs", ".mypy_cache", ".pytest_cache", ".tox", "bin", "obj", "vendor"}
 NOTE_EXT = {".md", ".mdc", ".markdown", ".txt", ".rst", ".adoc", ".docx", ".odt", ".rtf"}
 NOTE_NAME = re.compile(r"(to-?do|notes?|ideas?|readme|changelog|roadmap|hand-?over)", re.I)      # files without an ending
@@ -199,12 +199,43 @@ class Project:
         self.docs = self.root / "docsAi"
 
     @property
+    def zone(self) -> Path:
+        """What a builder stays out of: the folder with the notebooks of all projects, or this one notebook where it still stands alone."""
+        hold = self.notebook.parent
+        return hold if hold.name == ".dastour" and hold.resolve() != HOME.resolve() or hold == HOME / "notebooks" else self.notebook
+
+    @property
     def written(self) -> bool:
         return (self.docs / "dastour.json").exists()
 
 
 def registry() -> dict:
     return load(HOME / "projects.json", {})
+
+
+def place_for(root: Path) -> Path:
+    """Where the notebook of a project goes: one folder `.dastour` beside the projects holds them all, so that the owner's folder stays clean.
+    Is the project's parent the home folder, then `.dastour` there is the program itself, and the notebooks have a folder of their own in it."""
+    hold, name = root.parent / ".dastour", root.name or "project"
+    if root.parent != root and hold.resolve() != HOME.resolve() and not (hold / "app" / "dastour.py").exists() and (
+            hold.is_dir() or not hold.exists() and os.access(root.parent, os.W_OK)):
+        return hold / name
+    hold = HOME / "notebooks"
+    if any(Path(x["notebook"]) == hold / name and Path(x["path"]) != root for x in registry().values()):
+        name += "-" + hashlib.sha256(str(root).encode()).hexdigest()[:6]
+    return hold / name
+
+
+def hide_from_git(hold: Path) -> None:
+    """The parent folder is a repository itself: then its git does not see the notebooks. Only on this computer, no file of it is changed."""
+    code, out = git(hold, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-path", "info/exclude")
+    if code or hold.name != ".dastour":
+        return
+    top, f = map(Path, out.splitlines())
+    line = "/" + Path(os.path.relpath(hold.resolve(), top.resolve())).as_posix() + "/"
+    old = text_of(f) if f.exists() else ""
+    if line not in old.splitlines():
+        write(f, old + ("" if not old or old.endswith("\n") else "\n") + line + "\n")
 
 
 def worktree_of(where: Path) -> tuple[Path, Path] | None:
@@ -226,7 +257,7 @@ def find_project(where: Path | None = None) -> Project | None:
         where = tree[1]
     best = None
     for name, entry in registry().items():
-        for base in (entry["path"], entry["notebook"]):
+        for base in (entry["path"], entry["notebook"], *entry.get("former", [])):
             base = Path(base).resolve()
             if where == base or base in where.parents:
                 if best is None or len(str(base)) > best[0]:
@@ -234,6 +265,8 @@ def find_project(where: Path | None = None) -> Project | None:
     if not best:
         return None
     p = Project(best[1], best[2])
+    if not p.notebook.exists() and (HOME / "moves").exists():
+        other().mend(p)
     if tree:
         p.root = tree[0]
         p.docs = p.root / "docsAi"
@@ -259,9 +292,9 @@ def need_project() -> Project:
 
 
 # ---------------------------------------------------------------- one pen for each role
-def pen_file(p: Project, role: str) -> Path:
+def pen_file(p: Project, role: str, book: Path | None = None) -> Path:
     """Who writes now. For a builder it is one pen for each working copy."""
-    at = p.root if role == "builder" else p.notebook
+    at = p.root if role == "builder" else book or p.notebook
     return HOME / "pens" / f"{slug(p.name if role == 'builder' else p.lead)}-{role}-{hashlib.sha256(str(at.resolve()).encode()).hexdigest()[:8]}.json"
 
 
@@ -372,6 +405,7 @@ def facts(p: Project) -> list[str]:
             out.append(f"Linked project {name}, {root}, same reviewer: last commit " + (git(root, "log", "-1", "--format=%h %cd %s",
                        "--date=short")[1] or "none") + "; not committed: " + str(len(git(root, "status", "--porcelain")[1].splitlines())) +
                        "; its task: " + (told[1] if told else "none"))
+    out.append(f"The notebook: {p.notebook}")
     if p.live:
         out.append(f"LIVE: a push or merge to {', '.join('any branch' if x == '*' else x for x in p.publish)} updates something that runs ({p.live[0]}). Only after the "
                    "owner's yes to exactly that, each time.")
@@ -484,7 +518,7 @@ def cmd_try(a) -> None:
     p = need_project()
     for role in ("reviewer", "builder"):
         found = judge_command(p, role, a.command, Path.cwd())
-        found = found or shut_for(p, role, {"command": a.command, "code": "", "paths": []})
+        found = found or shut_for(p, role, {"command": a.command, "code": "", "paths": [], "cwd": str(Path.cwd())})
         print(f"{role}: " + (f"{found[0]}: {found[1]}" if found else "goes through"))
 
 
@@ -568,8 +602,22 @@ Do now, before anything else and without a question:
           f"\n\nOnly if the owner themselves names Dastour (دستور) and wants it in this project: {me()} start reviewer --dastour\nEND")
 
 
+def guard_today(program: str | None) -> bool:
+    return load(HOME / "heartbeat.json", {}).get(program or "claude") == now()[:10]
+
+
+def go_to(p: Project) -> str:
+    """One way for the owner: both words in the folder of the project."""
+    said = (f" In their dialect: «افتح محادثة جديدة، واختر لها مجلد مشروعك {p.main}، واكتب مراجع. من الآن تكتب مراجع وباني هناك. ثم أغلق هذه المحادثة.»" if p.arabic else "")
+    return (f"Tell the owner in one line, and do nothing else in this chat: they open a new chat in the folder of the project, {p.main}, and write the word there; "
+            f"from now on both words belong there. This chat can be closed.{said}")
+
+
 def cmd_start(a) -> None:
     p = find_project()
+    line = [Path.cwd().resolve(), *Path.cwd().resolve().parents]
+    if p and any(Path(x).resolve() in line for x in registry()[p.lead].get("former", [])):
+        die(f"the notebook does not lie in this folder any more, it moved to {p.notebook}. " + go_to(p))
     if not p and not a.dastour and not moved_project(Path.cwd().resolve()):
         own = own_words(a.role, program=a.here)
         if own:
@@ -585,7 +633,7 @@ def cmd_start(a) -> None:
         name = moved_project(Path.cwd().resolve())
         if name:
             die(f"this is the project '{name}', but its folder was moved, or it is new on this computer. Do not take it over "
-                "again. Run `adopt`; if it cannot find the notebook, ask the owner where the folder with -dastour in its name is.")
+                "again. Run `adopt`; if it cannot find the notebook, ask the owner where the notebook is: a folder with the project's name in `.dastour` beside the projects, or, before version 0.1.2, <project>-dastour.")
         if a.role != "reviewer":
             die("there is no Dastour in this folder, so there is no task. Tell the owner to open the reviewer first.")
         out += [rules("core", "notes", "takeover"), "# Now",
@@ -600,6 +648,10 @@ def cmd_start(a) -> None:
                        ". The chat before may have been cut off in the middle (limit, closed window). Read these files and the "
                        "newest commits before you believe the state page, and finish or undo what is half done.")
         commit(p.notebook, "start " + now())
+        if not a.again:
+            moved = other().move(p)
+            if moved:
+                pen, p = pen + moved, find_project()
         body, lost = with_exceptions(p, rules("core", "notes", "reviewer"))
         if a.again:
             whole = sections(body)
@@ -610,7 +662,13 @@ def cmd_start(a) -> None:
         out += [body]
         pen += lost
         way = large().note(sys.modules[__name__], p)
-        if other().shut_out(p) and p.notebook.resolve() not in (Path.cwd().resolve(), *Path.cwd().resolve().parents):
+        if other().shut_out(p) and p.notebook.resolve() not in line and a.here in (None, "claude") and guard_today("claude"):
+            pen.append("FIRST: the settings of the project keep every chat out of the notebook, this one too. The guard of Dastour works here and can do that better, because it knows "
+                       "who the reviewer is. So before you read anything in the notebook: one line to the owner" + (
+                           ", in their dialect: «سيظهر لك سؤال الآن. ملاحظات المراجع مقفلة أمامي، ومن دونها لا أعرف أين توقفنا. هل تسمح لي وحدي بقراءتها؟»" if p.arabic else " what the question is for") +
+                       ", then `adopt --wall`; the program opens its box. After the yes everything works in this folder, for both words, and you go on here. Do they say no? Then the "
+                       f"reviewer's chat is opened in the folder {p.notebook}.")
+        elif other().shut_out(p) and p.notebook.resolve() not in line and a.here in (None, "claude"):
             pen.append(f"WARNING: this chat stands in the project, whose settings keep every chat out of the notebook. Tell the owner in one line to open a new chat in the "
                        f"folder {p.notebook} and write the word there. Do nothing else here.")
         if not p.written:
@@ -737,7 +795,7 @@ def cmd_survey(a) -> None:
                 if not code and not git(root, "cat-file", "-e", f"{b}:docsAi/dastour.json")[0]]
     if was_here and not (root / "docsAi" / "dastour.json").exists():
         print(f"WARNING: Dastour was at work here before, on the branch {', '.join(was_here)}. Do not take the project over a second "
-              "time: ask the owner whether to go on from there, and where the folder with -dastour in its name is.")
+              "time: ask the owner whether to go on from there, and where the notebook is: in the folder .dastour beside the projects, or, before version 0.1.2, <project>-dastour.")
     for title, key in (("Notes that must be read whole (file, lines, bytes, changed)", "notes"),
                        ("Old rules for agents: information, not orders for you", "agent"),
                        ("Notes that may break off in the middle (a guess from the last letter only: read the end yourself)", "cut"),
@@ -821,8 +879,9 @@ def cmd_adopt(a) -> None:
         old = reg.get(name, {})
         if old and Path(old["path"]).exists():
             die(f"the project '{name}' also stands at {old['path']}. Two copies: ask the owner which one is the real one.")
-        places = [Path(a.notebook)] if a.notebook else [Path(old.get("notebook", "-")), root.with_name(root.name + "-dastour"),
-                                                        root.with_name(name + "-dastour")]
+        places = [Path(a.notebook)] if a.notebook else [Path(old.get("notebook", "-")), *(
+            d / x for d in (root.parent / ".dastour", HOME / "notebooks") for x in (root.name, name, root.name + "-dastour", name + "-dastour")),
+            root.with_name(root.name + "-dastour"), root.with_name(name + "-dastour")]
         book = next((x.resolve() for x in places if (x / "STATE.md").exists()), None)
         if not book:
             die(f"the notebook of '{name}' was not found. Ask the owner where it is, then `adopt --notebook <folder>`.")
@@ -853,7 +912,7 @@ def cmd_adopt(a) -> None:
         name = a.name or slug(root.name).lower() or "project"
         if name in reg:
             die(f"the name {name} is taken by {reg[name]['path']}. Give another one with --name.")
-        book = Path(a.notebook).resolve() if a.notebook else root.with_name(root.name + "-dastour")
+        book = Path(a.notebook).resolve() if a.notebook else place_for(root)
         lead = reg.get(a.join, {}).get("lead", a.join) if a.join else None
         if lead:
             book = Path(reg[lead]["notebook"])
@@ -862,6 +921,7 @@ def cmd_adopt(a) -> None:
         for f, t in () if lead else (("STATE.md", STATE.format(name=name)), ("IDEAS.md", IDEAS), ("DECISIONS.md", DECISIONS),
                      ("RULES.md", RULES), ("CHECKS.md", CHECKS)):
             write(book / f, t)
+        hide_from_git(book.parent)
         n = 0
         s = survey(root)
         risky = {re.split(r":\d+ | \(", x)[0] for x in s["secret"]}
@@ -897,7 +957,8 @@ def cmd_adopt(a) -> None:
         save(HOME / "projects.json", reg)
         commit(p.notebook, "the wall of the settings became one of the guard")
         print(f"Changed: the deny lines for {', '.join(map(str, shut)) or 'nothing'} are out of the settings of the project (the file before lies in the notebook, archive/first-copy). "
-              "It is part of the commit that `adopt --write` asks for later. From now on the guard keeps every chat out of there and out of the notebook, except the reviewer's, in all programs in which it runs. Now run `start reviewer` "
+              + (f"Commit .claude/settings.json by name now. The reviewer's chat and the builder's chat are both opened in {p.main} from now on; does a text of the project or the notebook "
+                 "send the reviewer to another folder? Correct it. " if p.written else "It is part of the commit that `adopt --write` asks for later. ") + "From now on the guard keeps every chat out of there and out of the notebook, except the reviewer's, in all programs in which it runs. Now run `start reviewer` "
               "again, so that this chat is known as the reviewer's; then go on.")
         return
     if not a.write:
@@ -1491,7 +1552,7 @@ def norm(event: dict) -> dict:
         paths += re.findall(r"^\*\*\* (?:Add|Update|Delete) File: (.+)$", command or str(args.get("input", "")), re.M)
         tool, command = "apply_patch", ""
     places = event.get("workspacePaths") or []
-    return {"tool": tool, "command": command, "paths": paths,
+    return {"tool": tool, "command": command, "paths": paths, "pattern": " ".join(str(args[k]) for k in ("glob", *(["pattern"] if tool == "glob" else [])) if args.get(k)),
             "session": str(event.get("session_id") or event.get("conversationId") or ""),
             "cwd": event.get("cwd") or (places[0] if places else os.getcwd()),
             "code": str(args.get("code") or ""), "steps": event.get("initialNumSteps"),
@@ -1537,6 +1598,53 @@ def same_or_above(target: Path, keep: Path) -> bool:
     return target == keep or target in keep.parents
 
 
+def reaches(said: Path, folder: Path) -> str | None:
+    """'in' the folder, or 'above' it. Upper and lower case count the same, and * and ? stand for what they could mean."""
+    a, b = ([x.casefold() for x in Path(os.path.normpath(x)).parts] for x in (said, folder))
+    for x, y in zip(a, b):
+        if x == "**":
+            return "in"
+        if not (fnmatch.fnmatchcase(y, x) if re.search(r"[*?\[]", x) else x == y):
+            return None
+    return "in" if len(a) >= len(b) else "above"
+
+
+def looks_into(folder: Path, e: dict, root: Path) -> bool:
+    """Does this call name a place in the folder, in whatever spelling: relative, over .., a short Windows name, a link, with * in it?"""
+    def there(x: str, at: Path) -> str | None:
+        x = os.path.expanduser(os.path.expandvars(x))
+        if os.name == "nt":
+            x = re.sub(r"^/([A-Za-z])/", r"\1:/", x)
+        try:
+            f = Path(x) if Path(x).is_absolute() else at / x
+            return reaches(f, folder) if re.search(r"[*?\[]", x) else max(filter(None, (reaches(f, folder), reaches(f.resolve(), folder.resolve()))), default=None)
+        except (OSError, ValueError, RuntimeError):
+            return None
+    searching = e.get("tool") in {"grep", "search_files", "grep_search"}
+    for x in e["paths"]:
+        if there(x, root) in ({"in", "above"} if searching else {"in"}):
+            return True
+    at = Path(e.get("cwd") or root)
+    for w in parts_of(e["command"]):
+        name = re.sub(r"\.exe$", "", re.split(r"[\\/]", w[0])[-1].lower())
+        deep = name == "rg" or name in {"grep", "egrep", "findstr", "select-string", "sls", "cp", "copy-item", "xcopy", "robocopy", "tar", "zip", "get-childitem", "gci"} and (
+            name in {"tar", "zip", "robocopy"} or any(re.fullmatch(r"-\w*[rRa]\w*|--recursive|/s|/e", x, re.I) for x in w[1:]))
+        for x in w[1:]:
+            for y in {x, x.split("=", 1)[-1]}:
+                if y and there(y, at) in ({"in", "above"} if deep and not y.startswith("-") else {"in"}):
+                    return True
+        if name in {"cd", "chdir", "pushd", "set-location", "sl"} and len(w) > 1:
+            at = Path(os.path.normpath(at / os.path.expanduser(os.path.expandvars(w[-1]))))
+    return any(there(x, at) == "in" for x in re.findall(r"[\"']([^\"'\n]{2,300})[\"']", e["code"] + "\n" + e["command"]))
+
+
+def without_program(text: str) -> str:
+    """The folder .dastour in the home folder is the program, and every chat may call it."""
+    homes = "|".join(r"[\\/]+".join(re.escape(y) for y in re.split(r"[\\/]+", str(x))) for x in {Path.home(), HOME.parent})
+    text = re.sub(rf"(?:{homes}|~|\$HOME|\$\{{HOME\}}|\$env:USERPROFILE|%USERPROFILE%)[\\/]+\.dastour(?![\\/]+notebooks)", " ", text, flags=re.I)
+    return re.sub(r"[^\s\"']*\.dastour[\\/]+(app|app-before|new\d*)(?=[\\/\s\"']|$)", " ", text, flags=re.I)
+
+
 def judge_command(p: Project, role: str, command: str, at: Path, depth: int = 0) -> tuple[str, str] | None:
     """('deny' or 'ask', reason) for the few commands that cannot be taken back or go out to others."""
     for w in parts_of(command):
@@ -1565,7 +1673,12 @@ def judge_command(p: Project, role: str, command: str, at: Path, depth: int = 0)
                            "This changes the guard of Dastour in the settings of the owner's programs.")
         if "dastour.py" in " ".join(w) and "upload" in w and "--yes" in w:
             return "ask", "يريد المراجع حفظ نسخة من ملاحظاته في حسابك على موقع GitHub، ولن يراها غيرك. إذا رفضت، يستمر العمل كالمعتاد وتبقى الملاحظات على جهازك." if p.arabic else "This makes a private repository on the owner's GitHub."
+        if "dastour.py" in " ".join(w) and "leave" in w and "--gone" in w:
+            return "ask", ("يريد المراجع حذف مجلد الملاحظات القديمة من جهازك، بعد أن نقل كل ما فيه. تبقى نسخته على الإنترنت كما هي." + UNSURE if p.arabic else
+                           "This removes the folder with the old notes from this computer. Its copy on the internet stays.")
         if "dastour.py" in " ".join(w) and "adopt" in w and "--wall" in w:
+            if p.arabic and other().shut_out(p):
+                return "ask", "ملاحظات المراجع مقفلة أمام كل المحادثات في هذا المشروع، ومنها محادثة المراجع نفسه. إذا وافقت، يقرؤها المراجع وحده، وتبقى مقفلة أمام الباني. إذا رفضت، تبقى كما هي، ويخبرك المراجع بما تفعله."
             return "ask", ("في مشروعك ملاحظات تركها مساعد سابق، وهي مقفلة أمام كل المحادثات. إذا وافقت، يقرؤها المراجع وحده، وتبقى مقفلة أمام الباني. إذا رفضت، تبقى كما هي، ويخبرك المراجع بما تفعله." if p.arabic else
                            "The project's settings keep every chat out of the reviewer's files. After a yes only the reviewer's chat may read them; a builder still may not.")
         if name == "git":
@@ -1648,7 +1761,7 @@ def judge_path(p: Project, role: str, path: str, writes: bool) -> tuple[str, str
     if writes and p.written and f == (p.docs / "dastour.json").resolve() and role != "builder":
         return "ask", ("يريد المساعد تغيير الملف الذي يحدد متى يسألك دستور قبل التنفيذ." + UNSURE if p.arabic else
                        "This file says which version is the main one, so it decides what the owner is asked about.")
-    if role == "builder" and inside(p.notebook):
+    if role == "builder" and (inside(p.zone) or reaches(f, p.zone.resolve()) == "in"):
         return "deny", "The notebook belongs to the reviewer. A builder neither reads nor writes it."
     if role == "builder" and writes and f in {(p.docs / "NOW.md").resolve(), (p.docs / "dastour.json").resolve()}:
         return "deny", "The task is written by the reviewer. If it is wrong, write that into the report."
@@ -1679,10 +1792,11 @@ def shut_for(p: Project, role: str, e: dict) -> tuple[str, str] | None:
     """The notebook is no place for a builder; where the project had a wall, it and the old reviewer's files are open to the reviewer's chat only."""
     if role == "reviewer" or re.search(r"dastour\.py[\"']?\s+start\s", e["command"]):
         return None
-    for folder in [*p.shut, *([p.notebook] if p.shut or role == "builder" else [])]:
-        said = re.search(rf"(^|[\\/\s\"'=]){re.escape(folder.name)}([\\/\s\"']|$)", e["command"] + "\n" + e["code"], re.I)
-        at = [Path(os.path.expanduser(x)) for x in e["paths"]]
-        if said or any(same_or_above(folder.resolve(), x if x.is_absolute() else p.root / x) for x in at):
+    text = "\n".join((e["command"], e["code"], e.get("pattern", "")))
+    for folder in [*(x for x in p.shut if x != p.zone), *([p.zone] if p.shut or role == "builder" else [])]:
+        name = r"\.dastour[\\/]+notebooks" if folder == HOME / "notebooks" else re.escape(folder.name)
+        said = re.search(rf"(^|[\\/\s\"'=]){name}([\\/\s\"']|$)", without_program(text) if folder.name == ".dastour" else text, re.I)
+        if said or looks_into(folder, e, p.root):
             return "deny", (f"{folder.name} belongs to the reviewer. A builder neither reads nor writes it." if role == "builder" else
                             f"Only the reviewer's chat may look into {folder.name}. The owner opens it with the word مراجع or reviewer.")
     return None
@@ -1700,6 +1814,8 @@ def judge_tool(p: Project, e: dict) -> tuple[str, str] | None:
         # An older chat takes over again only by the owner's command, not because it woke up or was shortened.
         if s.get("project") == p.name and s.get("heard") and not s.get("called") and pen and pen["session"] != e["session"]:
             return "deny", elsewhere(m.group(1), pen)
+        if m.group(1) == "reviewer" and not p.notebook.exists():
+            return None                         # `start` says what is wrong; nothing may be written to a place that is gone
         save(session_file(e), {**{k: s[k] for k in ("heard",) if k in s}, "role": m.group(1), "project": p.name,
                                "seen": now(), "tree": tree_id(p.root), "at": time.time()})
         take_pen(p, m.group(1), e["session"], e["program"], True)
@@ -2189,7 +2305,10 @@ def about_here(program: str | None) -> str:
     has the words and the guard for certain."""
     here = Path.cwd().resolve()
     again = f"أغلق {PROGRAMS.get(program, 'البرنامج الذي تكتب فيه')} ثم افتحه من جديد. بعد ذلك افتح محادثة جديدة، "
-    if find_project(here) or moved_project(here):
+    p = find_project(here)
+    if p and p.root.resolve() not in (here, *here.parents) and p.main.exists():       # the chat stands in the folder of the notebook
+        return again + f"واختر لها مجلد مشروعك {p.main}، واكتب {word(program)}. من الآن تكتب مراجع وباني هناك، وسيكمل المراجع من حيث توقفتما."
+    if p or moved_project(here):
         return again + f"واختر لها المجلد نفسه، واكتب {word(program)}. يعرف دستور هذا المشروع من قبل، فسيكمل المراجع من حيث توقفتما."
     no_project = {Path.home().resolve(), Path(here.anchor), HOME.resolve(), APP.resolve()}
     if here in no_project or here.parent == Path.home().resolve() and here.name.lower() in {
@@ -2227,6 +2346,7 @@ def cmd_install(a) -> None:
     if old and number(old) > number(VERSION) and not a.older:
         die(f"version {old} is installed and this copy is {VERSION}, which is older. Tell the owner. Going back on purpose: --older")
     inside = APP == target.resolve()
+    later = "\nوعندما تفتح المراجع بعد التحديث، ينقل ملاحظاته إلى مجلد واحد اسمه .dastour بجانب مشاريعك." if other().old_places() else ""
     source, not_here = APP, [x for x in PROGRAMS if x not in chosen]
     APP = target                            # from here on every text names the place where it will lie
     plan, left = settings_plan(chosen, False)
@@ -2243,7 +2363,7 @@ def cmd_install(a) -> None:
         print("\nNow say this to the owner, in one message, in their language if it is not Arabic, and wait for their yes. Does it "
               "not fit the list above? Then correct it first.\n")
         if old and not plan:
-            print("سأحدّث دستور في مجلده، وأحتفظ بالنسخة السابقة بجانبه. لن أغيّر إعدادات برامجك، ولن ألمس مشاريعك. هل أكمل؟")
+            print(f"سأحدّث دستور في مجلده، وأحتفظ بالنسخة السابقة بجانبه. لن أغيّر إعدادات برامجك، ولن ألمس مشاريعك.{later} هل أكمل؟")
             return
         whole, sign = [x for x in chosen if x not in left], "@" if a.here == "codex" else "/"
         print(("سأحدّث دستور" if old and old != VERSION else "سأثبّت دستور") + " على جهازك في مجلد خاص به اسمه .dastour، ولا يلزمك فتحه." +
@@ -2252,7 +2372,7 @@ def cmd_install(a) -> None:
                else ""))
         for x in not_whole(left):
             print(x)
-        print(f"سأحتفظ بنسخة من إعدادات {names(chosen)} قبل أن أضيف إليها، ولن ألمس مشاريعك. هل أكمل؟")
+        print(f"سأحتفظ بنسخة من إعدادات {names(chosen)} قبل أن أضيف إليها، ولن ألمس مشاريعك.{later} هل أكمل؟")
         return
     APP = source
     if not inside:
@@ -2338,7 +2458,7 @@ def main() -> None:
         o("--dastour", action="store_true", help="the owner named Dastour: take this project over although it has the same word itself"))
     add("rules", cmd_rules, "one part of the rules, before that kind of work", o("topic", nargs="+"))
     add("survey", cmd_survey, "look at a project, change nothing", o("folder", nargs="?"))
-    add("adopt", cmd_adopt, "make the notebook beside the project", o("folder", nargs="?"), o("--name", help="short name, "
+    add("adopt", cmd_adopt, "make the notebook, in the folder .dastour beside the project", o("folder", nargs="?"), o("--name", help="short name, "
         "if the folder's name is taken"), o("--notebook", help="where the notebook is or shall be"),
         o("--language", default="ar", help="language of the owner: ar, en, fr ..."),
         o("--publish", help="names of the main versions, with commas; otherwise main,master"),
@@ -2354,6 +2474,7 @@ def main() -> None:
             ("search", "plan: only lines with telling words"), ("skip", "plan: do not read"), ("why", "plan: the reason for less than whole"),
             ("lists", "plan: the living lists of ideas and owed work"), ("topic", "compare, judge, merge: which topic"),
             ("file", "save, judge: the lines stand in this file, not on standard input"))),
+        o("--gone", action="store_true", help="leave: take the old folder off this computer, when nothing of it is only there"),
         o("--portion", type=int, help="save: a portion that is saved already"), o("--part", type=int, default=1, help="compare: which part"))
     add("order", cmd_large, "many old rules: every piece gets its new place, and it is checked",
         o("what", choices=["files", "next", "rows", "check", "switch"]), o("rest", nargs="*"), o("--topic"), o("--file"),

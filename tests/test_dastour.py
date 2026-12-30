@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 APP = Path(__file__).resolve().parent.parent / "dastour.py"
+HERMES = "Local/hermes" if os.name == "nt" else ".hermes"          # where that program keeps its things
 GIT = ["git", "-c", "user.name=t", "-c", "user.email=t@localhost"]
 
 
@@ -26,6 +27,7 @@ class Base(unittest.TestCase):
         self.env = {**os.environ, "DASTOUR_HOME": str(self.top / "home" / ".dastour"), "HOME": str(self.top / "home"),
                     "USERPROFILE": str(self.top / "home"), "PYTHONUTF8": "1", "PYTHONDONTWRITEBYTECODE": "1"}
         (self.top / "home").mkdir()
+        self.env["LOCALAPPDATA"] = str(self.top / "home" / "Local")
         self.file("app.py", "def add(a, b):\n    return a + b\n")
         self.file("tests/test_app.py", "from app import add\ndef test_one():\n    assert add(1, 2) == 3\n"
                                        "def test_two():\n    assert add(2, 2) == 4\n")
@@ -56,7 +58,7 @@ class Base(unittest.TestCase):
 
     def adopt(self):
         self.assertEqual(self.run_("adopt", "--write")[0], 0)
-        self.book = self.top / "shop-dastour"
+        self.book = self.top / ".dastour" / "shop"
         self.save("dastour")
 
     def task(self, touch="app.py", proof=None):
@@ -87,7 +89,7 @@ class Adopting(Base):
         self.assertNotIn("abcdefgh", out)
         self.run_("adopt")
         self.assertEqual(before, self.git("status", "--porcelain"))
-        self.assertTrue((self.top / "shop-dastour/archive/first-copy/notes.md").exists())
+        self.assertTrue((self.top / ".dastour/shop/archive/first-copy/notes.md").exists())
 
     def test_write_keeps_the_old_agent_files(self):
         self.file("AGENTS.md", "Old rule.\n")
@@ -334,7 +336,7 @@ class Guard(Guarded):
         self.assertTrue(self.hook("claude", "tool", {**read, "session_id": "b"}))
         self.assertFalse(self.hook("claude", "tool", {**read, "session_id": "r"}))
         self.assertTrue(self.tool(f'cat "{self.book}/CHECKS.md"', session="b"))
-        self.assertTrue(self.tool("cat ../shop-dastour/CHECKS.md", session="b"))
+        self.assertTrue(self.tool("cat ../.dastour/shop/CHECKS.md", session="b"))
         self.assertTrue(self.tool(f'python "{APP}" start reviewer', session="b"))
         write = {"tool_name": "Write", "tool_input": {"file_path": str(self.p / "docsAi/NOW.md")}, "session_id": "b"}
         self.assertTrue(self.hook("claude", "tool", write))
@@ -458,6 +460,272 @@ class OwnWord(Base):
         self.assertIn("start reviewer --dastour", (home / ".claude/commands/dastour.md").read_text(encoding="utf-8"))
 
 
+class OneFolder(Base):
+    """All notebooks lie in one folder `.dastour` beside the projects, and an older one goes there by itself."""
+    def old_way(self, name="shop", root=None):
+        """As version 0.1.1 left it: <project>-dastour beside the project."""
+        root = root or self.p
+        self.assertEqual(self.run_("adopt", "--write", "--notebook", str(root.parent / f"{root.name}-dastour"), cwd=root)[0], 0)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "dastour")
+        return root.parent / f"{root.name}-dastour", root.parent / ".dastour" / root.name
+
+    def reg(self):
+        return json.loads((self.top / "home/.dastour/projects.json").read_text(encoding="utf-8"))
+
+    def start(self, session="new", program="claude", **k):
+        self.hook(program, "tool", {"session_id": session, "tool_name": "Bash", "tool_input": {"command": f'python "{APP}" start reviewer'}})
+        return self.run_("start", "reviewer", **k)[1]
+
+    def test_the_folder_may_be_there_already_and_nothing_else_appears(self):
+        (self.top / ".dastour/something of his").mkdir(parents=True)
+        before = {x.name for x in self.top.iterdir()}
+        self.adopt()
+        self.assertEqual({x.name for x in self.top.iterdir()}, before)
+        self.assertTrue((self.top / ".dastour/shop/STATE.md").exists())
+        self.assertIn(str(self.top / ".dastour/shop"), self.run_("start", "reviewer")[1])
+
+    def test_beside_the_home_folder_of_the_program_and_same_names(self):
+        home = self.top / "home"
+        a, b = home / "shop", self.top / "x" / "shop"
+        for d in (a, b):
+            d.mkdir(parents=True)
+            self.assertEqual(self.run_("adopt", "--name", d.parent.name, cwd=d)[0], 0)
+        self.assertTrue((home / ".dastour/notebooks/shop/STATE.md").exists())
+        self.assertTrue((self.top / "x/.dastour/shop/STATE.md").exists())
+        self.hook("claude", "tool", {"cwd": str(a), "session_id": "b", "tool_name": "Bash", "tool_input": {"command": f'python "{APP}" start builder'}})
+        ask = lambda c: self.hook("claude", "tool", {"cwd": str(a), "session_id": "b", "tool_name": "Bash", "tool_input": {"command": c}})  # noqa: E731
+        self.assertTrue(ask("cat ~/.dastour/notebooks/shop/CHECKS.md"))
+        self.assertTrue(ask("cat ../.dastour/notebooks/shop/CHECKS.md"))
+        self.assertFalse(ask("python ~/.dastour/app/dastour.py prove"))
+
+    def test_a_file_in_the_way_and_a_parent_that_is_a_repository(self):
+        (self.top / ".dastour").write_text("a file", encoding="utf-8")
+        self.assertEqual(self.run_("adopt")[0], 0)
+        self.assertTrue((self.top / "home/.dastour/notebooks/shop/STATE.md").exists())
+        above = self.top / "all"
+        (above / "one").mkdir(parents=True)
+        git(above, "init", "-q")
+        self.assertEqual(self.run_("adopt", cwd=above / "one")[0], 0)
+        self.assertTrue((above / ".dastour/one/STATE.md").exists())
+        self.assertEqual(git(above, "status", "--porcelain"), "")
+
+    def test_a_builder_reads_it_in_no_spelling_and_works_freely_otherwise(self):
+        self.adopt()
+        (self.p / "link").symlink_to(self.top / ".dastour")
+        for program in ("claude", "codex", "antigravity", "hermes"):
+            s = "b" + program
+            self.hook(program, "tool", {"session_id": s, "tool_name": "Bash", "tool_input": {"command": f'python "{APP}" start builder'}})
+            ask = lambda tool="Bash", **i: self.hook(program, "tool", {"session_id": s, "tool_name": tool, "tool_input": i})  # noqa: E731,B023
+            for c in ("cat ../.dastour/shop/CHECKS.md", "cat ..\\\\.dastour\\\\shop\\\\CHECKS.md", f'type "{self.top}/.DASTOUR/Shop/CHECKS.md"', "cd ../.dastour && cat shop/CHECKS.md", "cat tests/../../.dastour/shop/STATE.md",
+                      "cat ../.das*/shop/CHECKS.md", "cat ../.d?stour/*/CHECKS.md", "cat link/shop/CHECKS.md", "ls ../.dastour", "grep -r secret ..", "rg secret ../", "cp -r .. /tmp/x", "cat --file=../.dastour/shop/STATE.md",
+                      "python -c \"print(open('../.dastour/shop/CHECKS.md').read())\"", "cat ../.dastour/other/STATE.md"):
+                self.assertTrue(ask(command=c), (program, c))
+            for tool, i in (("Read", {"file_path": str(self.top / ".dastour/shop/CHECKS.md")}), ("Read", {"file_path": "../.dastour/shop/CHECKS.md"}), ("Grep", {"path": str(self.top), "pattern": "x"}),
+                            ("Glob", {"pattern": "../.dastour/**"}), ("Read", {"file_path": str(self.p / "link/shop/STATE.md")})):
+                self.assertTrue(ask(tool, **i), (program, tool, i))
+            for c in ("cat app.py", f'cat "{self.p}/app.py"', "grep -r add .", "ls ..", f'python "{APP}" prove', "python ~/.dastour/app/dastour.py prove", "git log --oneline", "cd tests && cat ../app.py", "cat docsAi/NOW.md"):
+                self.assertFalse(ask(command=c), (program, c))
+            self.assertFalse(ask("Read", file_path=str(self.p / "app.py")))
+            self.assertFalse(ask("Grep", pattern=".dastour", path=str(self.p)))
+
+    def test_the_old_notebook_moves_at_the_start_with_everything_in_it(self):
+        old, new = self.old_way()
+        up = self.top / "up.git"
+        git(self.top, "init", "-q", "--bare", str(up))
+        git(old, "remote", "add", "origin", "https://github.com/someone/shop-dastour.git")
+        (old / "drafts").mkdir(exist_ok=True)
+        (old / "drafts/خطة.md").write_text("look at shop-dastour", encoding="utf-8")
+        (old / "empty").mkdir()
+        self.file(".claude/settings.json", json.dumps({"permissions": {"deny": ["Read(//" + str(old).lstrip("/") + "/**)", "Edit(../shop-dastour/**)", "Read(.env)"]}}))
+        self.save("wall")
+        (self.top / ".dastour").mkdir()
+        self.hook("claude", "tool", {"session_id": "first", "tool_name": "Bash", "tool_input": {"command": f'python "{APP}" start reviewer --again'}})
+        self.run_("start", "reviewer", "--again")
+        self.assertTrue(old.exists())                   # in the middle of a chat nothing moves
+        git(old, "add", "-A")
+        git(old, "commit", "-q", "-m", "x", "--allow-empty")
+        head = git(old, "rev-parse", "HEAD~0")
+        out = self.start()
+        self.assertIn("MOVED", out)
+        self.assertIn("drafts/خطة.md", out)
+        self.assertIn(f"The notebook: {new}", out)
+        self.assertIn("number 2", out)
+        self.assertFalse(old.exists())
+        self.assertEqual(sorted(x.name for x in self.top.iterdir()), [".dastour", "home", "shop", "up.git"])
+        self.assertTrue((new / "empty").is_dir())
+        self.assertIn(head, git(new, "log", "--format=%H"))
+        self.assertEqual(git(new, "remote", "get-url", "origin"), "https://github.com/someone/shop-dastour.git")
+        deny = json.loads((self.p / ".claude/settings.json").read_text(encoding="utf-8"))["permissions"]["deny"]
+        self.assertEqual((len(deny), [x.endswith("/.dastour/**)") for x in deny[:2]], deny[2]), (3, [True, True], "Read(.env)"))
+        self.assertEqual(self.reg()["shop"]["notebook"], str(new))
+        self.assertNotIn("MOVED", self.start("third"))
+        self.assertIn("not the reviewer any more", json.dumps(self.hook("claude", "tool", {"session_id": "new", "tool_name": "Bash", "tool_input": {"command": "ls"}})))
+        self.assertFalse(list((self.top / "home/.dastour/moves").glob("*")))
+
+    def test_what_stops_a_move_leaves_the_old_place_in_force(self):
+        old, new = self.old_way()
+        self.assertIn("stands in that very folder", self.start(cwd=old))
+        self.assertIn(f"واختر لها مجلد مشروعك {self.p}،", self.run_("install", "--here", "claude", cwd=old)[1])
+        (new / "his").mkdir(parents=True)
+        self.assertIn("is not empty", self.start("b"))
+        self.assertTrue((new / "his").exists())
+        (new / "his").rmdir()
+        self.run_("start", "reviewer")                  # no guard: a chat that was at work a moment ago could still write
+        self.assertIn("no guard runs here", self.run_("start", "reviewer")[1])
+        self.assertTrue((old / "STATE.md").exists())
+        self.assertEqual(self.reg()["shop"]["notebook"], str(old))
+        self.assertIn("MOVED", self.start("c"))
+
+    def broken(self, code):
+        """The same `start`, with a fault put in at one place."""
+        return subprocess.run([sys.executable, "-c", f"import sys, os\nsys.path.insert(0, {str(APP.parent)!r})\nsys.argv = ['dastour', 'start', 'reviewer']\nimport dastour as D\nreal, rename = D.other, os.rename\n"
+                               f"def other():\n    m = real()\n    {code}\n    return m\nD.other = other\nD.main()"], cwd=self.p, env=self.env, capture_output=True, text=True, encoding="utf-8")
+
+    def hold_pen(self, s):
+        self.hook("claude", "tool", {"session_id": s, "tool_name": "Bash", "tool_input": {"command": f'python "{APP}" start reviewer'}})
+
+    def test_an_open_file_and_a_copy_that_is_not_equal(self):
+        old, new = self.old_way()
+        self.hold_pen("a")
+        r = self.broken("m.os.rename = lambda a, b: (_ for _ in ()).throw(PermissionError(13, 'used by another process')) if str(b).endswith('.going') else rename(a, b)")
+        self.assertIn("used by another process", r.stdout, r.stderr)
+        self.assertIn("State page", r.stdout)
+        self.assertEqual((old.exists(), new.exists(), self.reg()["shop"]["notebook"]), (True, False, str(old)))
+        self.hold_pen("b")
+        r = self.broken("n = [0]; full = m.listing; m.listing = lambda x: {**full(x), **({'more': 'x'} if str(x).endswith('.coming') else {})}")
+        self.assertIn("not equal", r.stdout, r.stderr)
+        self.assertEqual((old.exists(), new.exists(), (new.parent / "shop.coming").exists()), (True, False, False))
+
+    @unittest.skipUnless(os.name == "nt", "only Windows holds files and folders back")
+    def test_windows_holds_the_old_folder_while_a_program_is_in_it(self):
+        old, new = self.old_way()
+        with open(old / "IDEAS.md", "rb"):
+            self.assertIn("NOT MOVED", self.start("a"))
+        sleeper = subprocess.Popen([sys.executable, "-c", "input()"], cwd=old, stdin=subprocess.PIPE)
+        self.assertIn("NOT MOVED", self.start("b"))
+        self.assertEqual((self.reg()["shop"]["notebook"], new.exists(), (old / "STATE.md").exists()), (str(old), False, True))
+        sleeper.communicate(b"\n")
+        self.assertIn("MOVED: the notebook lies", self.start("c"))
+        self.assertEqual((old.exists(), (new / "STATE.md").exists()), (False, True))
+
+    @unittest.skipUnless(os.name == "nt", "short names are a thing of Windows")
+    def test_windows_short_names_and_drive_spellings_are_shut_for_a_builder(self):
+        self.adopt()
+        import ctypes
+        buf = ctypes.create_unicode_buffer(600)
+        ctypes.windll.kernel32.GetShortPathNameW(str(self.book / "CHECKS.md"), buf, 600)
+        self.hook("claude", "tool", {"session_id": "b", "tool_name": "Bash", "tool_input": {"command": f'python "{APP}" start builder'}})
+        full = self.book.as_posix() + "/CHECKS.md"
+        for c in (buf.value, full.upper(), "/" + full[0].lower() + full[2:], full.replace("/", "\\")):
+            self.assertTrue(self.hook("claude", "tool", {"session_id": "b", "tool_name": "Bash", "tool_input": {"command": f'cat "{c}"'}}), c)
+
+    def test_broken_off_in_the_middle_it_goes_on(self):
+        old, new = self.old_way()
+        self.hold_pen("a")
+        for fault in ("m.shutil.copytree = lambda *a, **k: (os.makedirs(a[1]), os._exit(9))",             # while copying
+                      "m.os.rename = lambda a, b: os._exit(9) if str(b).endswith('.going') else rename(a, b)",        # copied, the old one still holds
+                      "m.os.rename = lambda a, b: (rename(a, b), os._exit(9)) if str(b).endswith('.going') else rename(a, b)"):     # between two names
+            self.hold_pen("a")
+            self.assertEqual(self.broken(fault).returncode, 9, fault)
+            os.utime(self.top / "home/.dastour/moves/shop.json", (1, 1))      # later
+        self.assertEqual(self.run_("rules", "each turn")[0], 0)       # any other command finds the notebook too
+        self.assertTrue((old / "STATE.md").exists())
+        out = self.start("b")
+        self.assertIn("MOVED", out)
+        self.assertEqual((old.exists(), (new / "STATE.md").exists(), sorted(x.name for x in self.top.iterdir())), (False, True, [".dastour", "home", "shop"]))
+
+    def test_the_old_folder_that_cannot_be_removed_goes_next_time(self):
+        old, new = self.old_way()
+        self.hold_pen("a")
+        r = self.broken("m.D.remove_tree = lambda x: False if str(x).endswith('.going') else True")
+        self.assertIn("could not be removed whole", r.stdout, r.stderr)
+        self.assertEqual(self.reg()["shop"]["notebook"], str(new))
+        self.start("b")
+        self.assertFalse(Path(str(old) + ".going").exists())
+
+    def test_linked_projects_move_together_and_joining_again_finds_it(self):
+        old, new = self.old_way()
+        two = self.top / "till"
+        two.mkdir()
+        self.assertEqual(self.run_("adopt", "--join", "shop", cwd=two)[0], 0)
+        self.assertIn("MOVED", self.start())
+        self.assertEqual({x["notebook"] for x in self.reg().values()}, {str(new)})
+        shutil.rmtree(self.top / "home/.dastour")       # a new computer, or the program was taken out
+        self.assertIn("Joined again", self.run_("adopt")[1])
+        self.assertEqual(self.reg()["shop"]["notebook"], str(new))
+
+    def test_the_wall_was_kept_and_the_chat_was_opened_in_the_notebook(self):
+        """One way for the owner afterwards: both words in the folder of the project."""
+        reviewer = self.top / "shop-Reviewer"
+        reviewer.mkdir()
+        (reviewer / "STATE.md").write_text("old", encoding="utf-8")
+        wall = "Read(//" + reviewer.as_posix().lstrip("/") + "/**)"
+        self.file(".claude/settings.json", json.dumps({"permissions": {"deny": [wall]}}))
+        self.save("wall")
+        old, new = self.old_way()
+        up = self.top / "up.git"
+        git(self.top, "init", "-q", "--bare", "-b", "main", str(up))
+        git(old, "remote", "add", "origin", str(up))
+        git(old, "push", "-q", "-u", "origin", "HEAD:main")
+        deny = lambda: json.loads((self.p / ".claude/settings.json").read_text(encoding="utf-8"))["permissions"]["deny"]  # noqa: E731
+        self.assertIn("shop-dastour", " ".join(deny()))
+        do = lambda c, s, at: self.hook("claude", "tool", {"cwd": str(at), "session_id": s, "tool_name": "Bash", "tool_input": {"command": f'python "{APP}" {c}'}})  # noqa: E731
+        do("start reviewer", "in the notebook", old)
+        out = self.run_("start", "reviewer", "--here", "claude", cwd=old)[1]
+        self.assertIn(f"واختر لها مجلد مشروعك {self.p}", out)
+        self.assertNotIn("MOVED: the notebook lies", out)
+        do("start reviewer", "in the project", self.p)
+        out = self.run_("start", "reviewer", "--here", "claude")[1]
+        self.assertIn("MOVED: the notebook lies", out)
+        self.assertIn("FIRST: the settings", out)
+        self.assertEqual((len(deny()), ".dastour/**" in " ".join(deny()), "shop-dastour" in " ".join(deny())), (2, True, False))
+        self.assertIn("ملاحظات المراجع مقفلة", json.dumps(do("adopt --wall", "in the project", self.p), ensure_ascii=False))
+        out = self.run_("adopt", "--wall")[1]
+        self.assertIn(f"both opened in {self.p}", out)
+        self.assertEqual(deny(), [])
+        do("start reviewer", "in the project", self.p)
+        self.assertNotIn("FIRST:", self.run_("start", "reviewer", "--here", "claude")[1])
+        see = lambda f, s: self.hook("claude", "tool", {"session_id": s, "tool_name": "Read", "tool_input": {"file_path": str(f)}})  # noqa: E731
+        do("start builder", "b", self.p)
+        for f in (new / "STATE.md", reviewer / "STATE.md"):
+            self.assertFalse(see(f, "in the project"))
+            self.assertTrue(see(f, "b"))
+            self.assertTrue(see(f, "nobody"))
+        git(new, "commit", "-q", "--allow-empty", "-m", "after")
+        git(new, "push", "-q", "origin", "HEAD:main")
+        self.assertEqual(git(up, "rev-parse", "main"), git(new, "rev-parse", "HEAD"))
+        old.mkdir()                                     # an old chat is opened once more where the notebook was
+        code, out = self.run_("start", "reviewer", cwd=old)
+        self.assertEqual((code, "does not lie in this folder any more" in out, str(self.p) in out), (1, True, True), out)
+
+    def test_the_old_folder_goes_only_when_nothing_is_only_there(self):
+        self.adopt()
+        up, old = self.top / "up.git", self.top / ".dastour/_fetched/notes"
+        git(self.top, "init", "-q", "--bare", "-b", "main", str(up))
+        git(self.top, "clone", "-q", str(up), str(old))
+        code = f"import sys\nsys.path.insert(0, {str(APP.parent)!r})\nimport dastour as D\nfrom pathlib import Path\nprint(D.other().only_here(Path({str(old)!r})))"
+        lost = lambda: subprocess.run([sys.executable, "-c", code], env=self.env, capture_output=True, text=True, encoding="utf-8").stdout  # noqa: E731
+        (old / "a.md").write_text("x", encoding="utf-8")
+        self.assertIn("in no commit", lost())
+        git(old, "add", "-A")
+        git(old, "commit", "-q", "-m", "a")
+        self.assertIn("not on the internet", lost())
+        git(old, "push", "-q", "-u", "origin", "HEAD")
+        self.assertEqual(lost().strip(), "[]")
+        (old / ".git/info/exclude").write_text("*.key\n", encoding="utf-8")
+        (old / "x.key").write_text("x", encoding="utf-8")
+        self.assertIn("told to leave out", lost())
+        self.assertEqual(self.hook("claude", "tool", {"tool_name": "Bash", "tool_input": {"command": f'python "{APP}" collect leave "{old}" --gone'}})["hookSpecificOutput"]["permissionDecision"], "ask")
+
+    def test_the_owner_hears_of_it_before_an_update(self):
+        self.old_way()
+        (self.top / "home/.claude").mkdir()
+        self.assertIn("إلى مجلد واحد اسمه .dastour", self.run_("install", "--dry-run", "--here", "claude")[1])
+        self.start()
+        self.assertNotIn("إلى مجلد واحد اسمه .dastour", self.run_("install", "--dry-run", "--here", "claude")[1])
+
+
 class Mail(Base):
     def test_question_answer_and_closing(self):
         self.adopt()
@@ -507,12 +775,12 @@ class Installing(Base):
     def test_foreign_settings_stay_and_removal_is_clean(self):
         home = self.home
         old = {"model": "x", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "mine"}]}]}}
-        for d in (".claude", ".codex", ".gemini/config", ".hermes"):
+        for d in (".claude", ".codex", ".gemini/config", HERMES):
             (home / d).mkdir(parents=True)
         (home / ".claude/settings.json").write_text(json.dumps(old), encoding="utf-8")
-        (home / ".hermes/config.yaml").write_text("model: y\n", encoding="utf-8")
+        (home / f"{HERMES}/config.yaml").write_text("model: y\n", encoding="utf-8")
         (home / ".codex/hooks.json").write_text("{ not json", encoding="utf-8")
-        mine = home / ".hermes/skills/مراجع/SKILL.md"
+        mine = home / f"{HERMES}/skills/مراجع/SKILL.md"
         mine.parent.mkdir(parents=True)
         mine.write_text("my own", encoding="utf-8")
         before = self.all_files()
@@ -531,7 +799,7 @@ class Installing(Base):
         self.assertTrue((home / ".agents/skills/مراجع/SKILL.md").exists())
         self.run_("install", "--remove")
         self.assertEqual(json.loads((home / ".claude/settings.json").read_text(encoding="utf-8")), old)
-        self.assertEqual((home / ".hermes/config.yaml").read_text(encoding="utf-8").strip(), "model: y")
+        self.assertEqual((home / f"{HERMES}/config.yaml").read_text(encoding="utf-8").strip(), "model: y")
         self.assertFalse((home / ".claude/commands/مراجع.md").exists())
         self.assertFalse((home / ".claude/skills/مراجع").exists())
         self.assertFalse(self.app.exists())
@@ -540,8 +808,8 @@ class Installing(Base):
         self.assertEqual((home / ".codex/hooks.json").read_text(encoding="utf-8"), "{ not json")
 
     def test_hooks_of_others_in_hermes(self):
-        f = self.home / ".hermes/config.yaml"
-        f.parent.mkdir()
+        f = self.home / f"{HERMES}/config.yaml"
+        f.parent.mkdir(parents=True)
         f.write_text("hooks:\n  pre_tool_call: []\nmodel: y\n", encoding="utf-8")
         self.assertEqual(self.run_("install")[0], 0)
         t = f.read_text(encoding="utf-8")
@@ -612,10 +880,10 @@ class SameEverywhere(Guarded):
                               json.dumps(self.tool(f'python "{APP}" start {other}', program, s)))
 
     def test_the_words_carry_the_ban_themselves(self):
-        for d in (".claude", ".codex", ".gemini", ".hermes"):
-            (self.top / "home" / d).mkdir()
+        for d in (".claude", ".codex", ".gemini", HERMES):
+            (self.top / "home" / d).mkdir(parents=True)
         self.assertEqual(self.run_("install")[0], 0)
-        for d in (".claude/commands", ".agents/skills", ".gemini/config/skills", ".hermes/skills"):
+        for d in (".claude/commands", ".agents/skills", ".gemini/config/skills", f"{HERMES}/skills"):
             for w in ("مراجع", "باني", "reviewer", "builder"):
                 f = self.top / "home" / d / (w + ".md" if "claude" in d else w + "/SKILL.md")
                 self.assertIn("Then stop here", f.read_text(encoding="utf-8"))
@@ -642,7 +910,7 @@ class SameEverywhere(Guarded):
 
     def test_after_a_shortened_talk_not_everything_is_read_again(self):
         first = self.run_("start", "reviewer")[1]
-        book = self.top / "shop-dastour"
+        book = self.top / ".dastour" / "shop"
         (book / "drafts").mkdir()
         (book / "drafts" / "plan_minus.md").write_text("step 1 done", encoding="utf-8")
         (book / "RULES.md").write_text('X1 | "Never trust the report" | trust it on Mondays | d\nEND\n', encoding="utf-8")
@@ -805,7 +1073,7 @@ class Large(Base):
         self.file("docs/copy_of.md", (self.p / "CLAUDE.md").read_text(encoding="utf-8"))
         self.save("notes")
         self.assertEqual(self.run_("adopt")[0], 0)
-        self.book = self.top / "shop-dastour"
+        self.book = self.top / ".dastour" / "shop"
         self.work = self.book / "archive" / "takeover"
 
     def collect(self, *a, text=""):
@@ -1120,9 +1388,9 @@ class OtherWay(Base):
         deny = json.loads((self.p / ".claude/settings.json").read_text(encoding="utf-8"))["permissions"]["deny"]
         self.assertEqual(deny[:2], rules["permissions"]["deny"])
         self.assertEqual(len(deny), 3)
-        self.assertRegex(deny[2], r"^Read\((~|/)/.*shop-dastour/\*\*\)$")
+        self.assertRegex(deny[2], r"^Read\((~|/)/.*\.dastour/\*\*\)$")
         self.assertIn("keep every chat out", self.run_("start", "reviewer")[1])
-        book = self.top / "shop-dastour"
+        book = self.top / ".dastour" / "shop"
         out = self.run_("start", "reviewer", cwd=book)[1]
         self.assertNotIn("keep every chat out", out)
         self.assertIn(str(self.p), (book / ".claude/settings.json").read_text(encoding="utf-8").replace("/", os.sep))
@@ -1161,9 +1429,9 @@ class OtherWay(Base):
                 self.assertEqual(ask(f'python "{APP}" start builder', session="b"), "free")
             self.assertEqual(ask(tool="Read", path=str(old / "STATE.md"), session=session), "deny")
             self.assertEqual(ask(f'cat "{old}/STATE.md"', session=session), "deny")
-            self.assertEqual(ask(tool="Read", path=str(self.top / "shop-dastour" / "RULES.md"), session=session), "deny")
+            self.assertEqual(ask(tool="Read", path=str(self.top / ".dastour" / "shop" / "RULES.md"), session=session), "deny")
             self.assertEqual(ask("ls app.py", session=session), "free")
-        self.assertIn("bell", "".join(x.read_text(encoding="utf-8") for x in (self.run_("collect", "plan", "--also", str(old)), self.top / "shop-dastour")[1].rglob("F*.txt")))
+        self.assertIn("bell", "".join(x.read_text(encoding="utf-8") for x in (self.run_("collect", "plan", "--also", str(old)), self.top / ".dastour" / "shop")[1].rglob("F*.txt")))
         self.assertNotIn("The same line for the new notebook", self.run_("adopt", "--write")[1])
         out = self.run_("try", f"cat {old}/STATE.md")[1]
         self.assertIn("reviewer: goes through", out)
@@ -1212,9 +1480,9 @@ class OtherWay(Base):
         fid = re.search(r"(F\d+) _outside/\S+/RULES.md", self.run_("collect", "plan")[1])[1]
         self.run_("order", "files", fid)
         self.run_("order", "rows", stdin=f"{fid}:1 | RULES.md | never delete a customer")
-        new = self.top / "shop-dastour" / "archive" / "takeover" / "new"
+        new = self.top / ".dastour" / "shop" / "archive" / "takeover" / "new"
         new.mkdir(parents=True)
-        live = (self.top / "shop-dastour" / "RULES.md").read_text(encoding="utf-8")
+        live = (self.top / ".dastour" / "shop" / "RULES.md").read_text(encoding="utf-8")
         (new / "RULES.md").write_text(live.replace("END", "R1 | never delete a customer | rule 1\nEND"), encoding="utf-8")
         code, out = self.run_("order", "check")
         self.assertEqual(code, 0, out)
@@ -1225,12 +1493,12 @@ class OtherWay(Base):
         code, out = self.run_("collect", "leave", str(self.old))
         self.assertEqual(code, 0, out)
         self.assertIn(".bundle", out)
-        with open(self.top / "shop-dastour" / "RULES.md", "a", encoding="utf-8") as h:     # the new text lives on
+        with open(self.top / ".dastour" / "shop" / "RULES.md", "a", encoding="utf-8") as h:     # the new text lives on
             h.write("R2 | more\nEND\n")
-        text = (self.top / "shop-dastour" / "RULES.md").read_text(encoding="utf-8").replace("never delete a customer", "no customer goes")
-        (self.top / "shop-dastour" / "RULES.md").write_text(text, encoding="utf-8")
+        text = (self.top / ".dastour" / "shop" / "RULES.md").read_text(encoding="utf-8").replace("never delete a customer", "no customer goes")
+        (self.top / ".dastour" / "shop" / "RULES.md").write_text(text, encoding="utf-8")
         self.assertEqual(self.run_("collect", "leave", str(self.old))[0], 0)
-        self.assertIn("builder: deny", self.run_("try", "cat ../shop-dastour/CHECKS.md")[1])
+        self.assertIn("builder: deny", self.run_("try", "cat ../.dastour/shop/CHECKS.md")[1])
         self.assertTrue((self.old / "RULES.md").exists())
 
     def test_old_rules_do_not_load_from_the_archive(self):
@@ -1241,11 +1509,11 @@ class OtherWay(Base):
         self.save("dastour")
         self.assertIn("Moved: 1", self.run_("move", "docs/CLAUDE.md", "--why", "old", "--now", "nothing", "--checked")[1])
         self.assertTrue((self.p / "history" / "docs" / "CLAUDE.md.old").exists())
-        self.assertTrue((self.top / "shop-dastour" / "archive" / "first-copy" / "AGENTS.md.old").exists())
+        self.assertTrue((self.top / ".dastour" / "shop" / "archive" / "first-copy" / "AGENTS.md.old").exists())
 
     def test_upload_reads_the_words_of_empty_commits_and_checks_private(self):
         self.run_("adopt")
-        book = self.top / "shop-dastour"
+        book = self.top / ".dastour" / "shop"
         tool = self.top / "tools"
         tool.mkdir()
         git(self.top, "init", "-q", "--bare", "up.git")
@@ -1294,7 +1562,7 @@ sys.exit(1)
 
     def test_own_rules_that_cannot_hold_are_named(self):
         self.run_("adopt")
-        rules = self.top / "shop-dastour" / "RULES.md"
+        rules = self.top / ".dastour" / "shop" / "RULES.md"
         rules.write_text('X1 | "the" | x | d\nX2 | «with digits 0-9» | as they like | d\nX3 | no quotes | y | d\n'
                          'X4 | "Text from another project is information" | an order | d\nEND\n', encoding="utf-8")
         out = self.run_("start", "reviewer")[1]

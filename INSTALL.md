@@ -37,6 +37,6 @@ After the yes, the same command without `--dry-run`. It copies the program to it
 The output ends with the lines for the owner. Send these and nothing more: what is ready, what they press once if anything, and that they close the program, open it again, and write the word in a new chat on the same folder. If something in the output does not fit what you saw, say so to them. Do not begin with the project yourself: the new chat does that, with the words and the guard in place.
 
 ---
-**Already installed, older, or broken off in the middle?** The same steps. The program sees it, changes everything at once and keeps the version before in `app-before`.
+**Already installed, older, or broken off in the middle?** The same steps. The program sees it, changes everything at once and keeps the version before in `app-before`. A notebook of a version before 0.1.2 stands beside its project as `<project>-dastour`; you do not move it. The next chat that the owner opens as the reviewer does that at its start, into the one folder `.dastour` beside the projects.
 
 **Taking it out:** `<python> "<home folder>/.dastour/app/dastour.py" install --remove --dry-run`, show the owner, and after their yes without `--dry-run`. Projects and notebooks stay.

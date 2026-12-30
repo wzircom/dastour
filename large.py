@@ -1078,7 +1078,7 @@ def work(s: Store, a, text: str) -> None:
     elif a.what == "merge":
         cmd_merge(s, " ".join(a.rest), a.topic)
     elif a.what == "leave":
-        D.other().leave(s, " ".join(a.rest), a.why, ranges, order_check)
+        D.other().leave(s, " ".join(a.rest), a.why, ranges, order_check, a.gone)
     elif a.what == "report":
         cmd_report(s)
     else:
