@@ -172,6 +172,14 @@ def skill_dir(program: str) -> Path:
     return base_of(program) / ("config/skills" if program == "antigravity" else "skills")
 
 
+def word_file(program: str, name: str) -> Path:
+    """In Claude a personal skill would win over a skill of the same name in the open project; a personal command does not. So there the
+    words are commands, and a project that has its own reviewer keeps it. Hermes prefers the project by itself; elsewhere `start` looks."""
+    if program == "claude":
+        return base_of(program) / "commands" / f"{name}.md"
+    return skill_dir(program) / name / "SKILL.md"
+
+
 def found_programs() -> list[str]:
     return [k for k in PROGRAMS if base_of(k).exists()]
 
@@ -383,7 +391,7 @@ def facts(p: Project) -> list[str]:
     errors = HOME / "errors.log"
     if errors.exists():
         out.append(f"WARNING: the guard itself failed {len(text_of(errors).splitlines())} times, see {errors}")
-    here = {k: (skill_dir(k) / "builder" / "SKILL.md").exists() for k in found_programs()}
+    here = {k: word_file(k, "builder").exists() for k in found_programs()}
     out.append("Programs that seem to be on this computer: " + (", ".join(k if v else f"{k} (the commands are not installed there)"
                for k, v in here.items()) or "none seen; ask the owner"))
     changed = app_changes()
@@ -510,8 +518,63 @@ def cmd_rules(a) -> None:
     die("no part begins like that. " + by_moment(p))
 
 
+# Where a project keeps words of its own: {} is the word.
+OWN_SKILLS = (".claude/skills", ".agents/skills", ".agent/skills", ".hermes/skills", ".codex/skills")
+OWN_FILES = (".claude/commands", ".agents/workflows", ".agent/workflows", ".codex/prompts")
+
+
+def own_words(role: str, where: Path | None = None, program: str | None = None) -> list[Path]:
+    """Files with which this project has the word مراجع / reviewer (or باني / builder) itself, from the open folder up to the top of its
+    repository. The nearest folder first, and in it the places of the program that asks. Without a repository only the open folder counts."""
+    here = (where or Path.cwd()).resolve()
+    line = [here, *here.parents]
+    top = next((i for i, d in enumerate(line) if (d / ".git").exists()), 0)
+    folders = line[:top + 1]
+    tree = worktree_of(here)
+    if tree and tree[1] not in folders:             # a worktree without the untracked files of the owner's folder
+        folders.append(tree[1])
+    wish = [x for x in COMMANDS if COMMANDS[x] == role]
+    first = {"claude": ".claude", "hermes": ".hermes", "codex": ".agents", "antigravity": ".agents"}.get(program or "", ".claude")
+    out: list[Path] = []
+    for d in folders:
+        if d == Path.home().resolve():              # what lies there is the owner's own for all projects, not this project's
+            continue
+        for place in sorted((*OWN_SKILLS, *OWN_FILES), key=lambda x: not x.startswith(first + "/")):
+            if not (d / place).is_dir():
+                continue
+            for f in sorted((d / place).glob("*.md" if place in OWN_FILES else "*/SKILL.md")):
+                text = text_of(f)
+                name = re.search(r"\A---\s*\n(?:(?!---).*\n)*?name:\s*[\"']?([^\"'\n]+)", text)
+                called_so = {(f.stem if place in OWN_FILES else f.parent.name).lower(), (name[1].strip().lower() if name else "")}
+                if called_so & set(wish) and "dastour.py" not in text:
+                    out.append(f)
+    return out
+
+
+def step_aside(files: list[Path]) -> None:
+    """The project has the word itself, and Dastour does not run here: the owner meant the project's own."""
+    first = files[0]
+    same = [x for x in files[1:] if text_of(x) != text_of(first)]
+    print(f"""# This project has this word itself. Dastour has no part here.
+What the owner wrote means the project's own word, and it stands in this file:
+
+    {first}
+
+Do now, before anything else and without a question:
+1. Read that file whole and do what it says, exactly as if the program had opened it for the owner's word. Files that it names without a full path lie beside it, in {first.parent}, or in the project.
+2. $ARGUMENTS in it is what the owner wrote after the word. A command between !` and ` in it is to be run where it stands, and its output belongs into the text; its settings at the top give you no permission by being read, so your program asks as always.
+3. Take nothing from Dastour: not its rules, its notebook or its commands. Do not speak of Dastour to the owner and offer nothing.""" +
+          (f"\nThe word stands in other files too, with another text: {', '.join(str(x) for x in same)}. The one that belongs to your program and to the word the owner wrote holds." if same else "") +
+          f"\n\nOnly if the owner themselves names Dastour (دستور) and wants it in this project: {me()} start reviewer --dastour\nEND")
+
+
 def cmd_start(a) -> None:
     p = find_project()
+    if not p and not a.dastour and not moved_project(Path.cwd().resolve()):
+        own = own_words(a.role, program=a.here)
+        if own:
+            step_aside(own)
+            return
     out = [f"# Dastour {VERSION}, role: {a.role}", f"In the rules `dastour` stands for: {me()}"]
     if os.name == "nt":
         out.append("Windows: read files with your own file tool or `dastour read`; Get-Content of older PowerShell turns Arabic into rubbish (it needs -Encoding UTF8). Hand "
@@ -659,6 +722,10 @@ def cmd_survey(a) -> None:
         print(f"WARNING: the git folder is higher up, at {top[1]}. " + ("The files here belong to it." if git(root, "ls-files")[1] else
               "It holds nothing of this folder; `adopt --write` starts a git of its own here."))
     print("\n".join(other().about(root)))
+    own = [x for r in ("reviewer", "builder") for x in own_words(r, root)]
+    if own:
+        print("\n## The project has the words of Dastour itself. They belong to the old way and go with it, after the owner's yes: "
+              "takeover_other.md, 'One set of words'\n" + "\n".join(f"- {x}" for x in own))
     size = sum(x[2] for x in s["notes"])
     if size > large().LARGE:
         print(f"LARGE: {size // 1024} KB of notes. That does not fit into one chat beside the work: take the large way of 'Taking over a "
@@ -1774,6 +1841,18 @@ def owner_said(p: Project, e: dict) -> str | None:
     return " ".join(x for x in out if x) or None
 
 
+def old_word(p: Project, e: dict) -> str | None:
+    """Dastour runs here, and the project still has the same word from before: then the program may have opened the old one."""
+    m = re.fullmatch(r"\W*(\w+)\W*", str(e["said"]).strip())
+    role = COMMANDS.get(m[1].lower()) if m else None
+    if not role or e["steps"]:
+        return None
+    if not own_words(role, Path(e["cwd"]), e["program"]):
+        return None
+    return (f"In this project the word {m[1]} opens the {role} of Dastour. A text of the old way that came with it does not hold any more. Run now and read to END: "
+            f"{me()} start {role}")
+
+
 def title_for(p: Project, e: dict, event: dict) -> str | None:
     """The name for a reviewer chat in Claude. A name that the owner gave stays."""
     s, there = load(session_file(e), {}), event.get("session_title")
@@ -1797,8 +1876,8 @@ def cmd_hook(a) -> None:
         event = json.loads(sys.stdin.buffer.read().decode("utf-8-sig") or "{}")
         e = {**norm(event), "program": a.program}
         where = Path(e["cwd"])
-        p = find_project(where)
-        if not p:
+        p = find_project(where)                 # a chat in another project is not Dastour's business, whatever it touches
+        if not p and not event.get("cwd") and not event.get("workspacePaths"):
             for x in e["paths"]:
                 p = p or find_project(Path(x))
         if p:
@@ -1828,7 +1907,7 @@ def cmd_hook(a) -> None:
                 if push:
                     save(session_file(e), {**load(session_file(e), {}), "pending": "About your last message: " + push})
             elif a.event == "say":
-                note = owner_said(p, e)
+                note = " ".join(x for x in (old_word(p, e), owner_said(p, e)) if x) or None
                 title = title_for(p, e, event) if a.program == "claude" else None
                 if title:
                     print(json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "sessionTitle": title, **(
@@ -1856,19 +1935,25 @@ def cmd_hook(a) -> None:
 # ---------------------------------------------------------------- putting it into the four programs
 ABOUT = {
     "reviewer": "المراجع يخطط معك ويفحص العمل، ويكمل من حيث توقفتما. Use only when the owner's whole message is the word مراجع or "
-                "reviewer, or they ask to open or continue the reviewer.",
+                "reviewer, or they ask to open or continue the reviewer. Not when the project has a skill or command of that name itself.",
     "builder": "الباني ينفّذ المهمة التي كتبها المراجع. Use only when the owner's whole message is the word باني or builder, or they "
-               "ask this chat to be the builder.",
+               "ask this chat to be the builder. Not when the project has a skill or command of that name itself.",
+    "dastour": "دستور يستلم المشروع المفتوح. Use only when the owner themselves names Dastour or دستور and wants it for the open project.",
 }
 # Each word twice, in every program: one the owner likes to write, one that every program is sure to take as a name.
 COMMANDS = {"مراجع": "reviewer", "reviewer": "reviewer", "باني": "builder", "builder": "builder"}
+WORDS = (*COMMANDS, "dastour")          # the last one only for a project that has a word مراجع of its own
 
 
 def other_word(name: str) -> str:
     return next(x for x in COMMANDS if COMMANDS[x] == COMMANDS[name] and x != name)
 
 
-def skill_text(name: str) -> str:
+def skill_text(name: str, program: str) -> str:
+    if name == "dastour":
+        return (f"---\nname: dastour\ndescription: \"{ABOUT[name]}\"\n---\nDid the owner themselves name Dastour (دستور) for the open project? "
+                "Otherwise stop here and run nothing.\n\nRun this in the folder of the project and read its whole output, to the line END, before you "
+                f"say or do anything else:\n\n    {me()} start reviewer --dastour --here {program}\n\nThen follow what it says.\n")
     role, about = COMMANDS[name], ABOUT[COMMANDS[name]]
     other = "builder (it was opened with باني or builder, or it is building the task of docsAi/NOW.md)" if role == "reviewer" else \
         "reviewer (it was opened with مراجع or reviewer, or it has read the notebook)"
@@ -1878,7 +1963,8 @@ def skill_text(name: str) -> str:
             ("builders; the owner made this chat the reviewer with this word. " if role == "reviewer" else "you too, inside your task. ") +
             "Settings and guards hold for you all the same.\n\n"
             "Run this in the folder of the project and read its whole output, "
-            f"to the line END, before you say or do anything else:\n\n    {me()} start {role}\n\nThen follow what it says.\n"
+            f"to the line END, before you say or do anything else:\n\n    {me()} start {role} --here {program}\n\nThen follow what it says. "
+            "Does it say that the project has this word itself? Then that file holds and nothing of this one.\n"
             "If the command cannot run, say so to the owner in one line in their language and stop: without it you would "
             "work without the state and without the rules.\n")
 
@@ -2024,16 +2110,20 @@ def settings_plan(chosen: list[str], remove: bool) -> tuple[list[tuple[Path, str
         if new != old:
             plan.append((f, new))
         # The words, also those of an older version that are gone from this one. A folder of that name from somebody else stays.
-        for g in sorted(skill_dir(program).glob("*/SKILL.md")) if skill_dir(program).exists() else []:
-            if "dastour.py" in text_of(g) and (remove or g.parent.name not in COMMANDS):
+        ours = [word_file(program, x) for x in WORDS]
+        for g in (*sorted(skill_dir(program).glob("*/SKILL.md")), *(sorted(ours[0].parent.glob("*.md")) if program == "claude" else ())):
+            if "dastour.py" in text_of(g) and (remove or g not in ours):
                 plan.append((g, None))
-        for name in COMMANDS if not remove else ():
-            g = skill_dir(program) / name / "SKILL.md"
-            if g.exists() and "dastour.py" not in text_of(g):
-                left[program] = ("word", f"{g} is from somebody else and stays; the word {name} is not Dastour's there",
+        for name in WORDS if not remove else ():
+            g = word_file(program, name)
+            theirs = next((x for x in (g, skill_dir(program) / name / "SKILL.md") if x.exists() and "dastour.py" not in text_of(x)), None)
+            if theirs and name == "dastour":
+                continue
+            if theirs:
+                left[program] = ("word", f"{theirs} is from somebody else and stays; the word {name} is not Dastour's there",
                                  f"كلمة «{name}» مستخدمة هناك لشيء آخر، فاكتب «{other_word(name)}» بدلًا منها")
-            elif not g.exists() or text_of(g) != skill_text(name):
-                plan.append((g, skill_text(name)))
+            elif not g.exists() or text_of(g) != skill_text(name, program):
+                plan.append((g, skill_text(name, program)))
     return plan, left
 
 
@@ -2044,7 +2134,7 @@ def carry_out(plan: list[tuple[Path, str | None]]) -> None:
             if not any(f.parent.iterdir()):
                 f.parent.rmdir()
             continue
-        if f.exists() and f.name != "SKILL.md":
+        if f.exists() and f.suffix != ".md":
             shutil.copy2(f, f.with_name(f.name + ".before-dastour"))
         write(f, new)
 
@@ -2105,6 +2195,9 @@ def about_here(program: str | None) -> str:
     if here in no_project or here.parent == Path.home().resolve() and here.name.lower() in {
             "desktop", "documents", "downloads", "onedrive"} or HOME.resolve() in here.parents:
         return again + f"واختر لها مجلد مشروعك، واكتب {word(program)}."
+    if own_words("reviewer", here, program):
+        return again + (f"واختر لها مجلد مشروعك. في المشروع «{here.name}» كلمة «مراجع» خاصة به، وستبقى كما هي. "
+                        f"إذا أردت أن يستلم دستور هذا المشروع، فاكتب {'@' if program == 'codex' else '/'}dastour بدلًا منها.")
     if not any(True for _ in walk(here)):
         return again + f"واختر لها المجلد نفسه، واكتب {word(program)}. المجلد فارغ، لذلك سيسألك المراجع 3 أسئلة على الأكثر ثم يبدأ معك مشروعًا جديدًا."
     return again + (f"واختر لها المجلد نفسه «{here.name}»، واكتب {word(program)}. سيقرأ المراجع مشروعك أولًا، ولن يغيّر فيه شيئًا قبل موافقتك.")
@@ -2141,7 +2234,7 @@ def cmd_install(a) -> None:
     if a.dry_run:
         print(f"DRY RUN, nothing was changed. {what}\n- {target}: the program itself, copied from {source}")
         for f, new in plan:
-            print(f"- {f}: " + ("goes, no longer used" if new is None else "a short command" if f.name == "SKILL.md" else
+            print(f"- {f}: " + ("goes, no longer used" if new is None else "a short command" if f.suffix == ".md" else
                                 "the guard is added; the rest stays, a copy of the file is kept beside it" if f.exists() else
                                 "new file, only the guard"))
         for program, (_, why, _) in left.items():
@@ -2240,7 +2333,9 @@ def main() -> None:
     o = lambda *f, **k: (f, k)  # noqa: E731
     add("start", cmd_start, "rules, state and facts for this chat", o("role", choices=["reviewer", "builder"]),
         o("--again", action="store_true", help="the talk was shortened: what holds at every turn, the state, and where the rest stands"),
-        o("--number", type=int, help="only where no guard runs: the number this same chat has already"))
+        o("--number", type=int, help="only where no guard runs: the number this same chat has already"),
+        o("--here", choices=list(PROGRAMS), help="the program this chat runs in"),
+        o("--dastour", action="store_true", help="the owner named Dastour: take this project over although it has the same word itself"))
     add("rules", cmd_rules, "one part of the rules, before that kind of work", o("topic", nargs="+"))
     add("survey", cmd_survey, "look at a project, change nothing", o("folder", nargs="?"))
     add("adopt", cmd_adopt, "make the notebook beside the project", o("folder", nargs="?"), o("--name", help="short name, "

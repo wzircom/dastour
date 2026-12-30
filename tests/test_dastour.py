@@ -384,6 +384,80 @@ class Guard(Guarded):
                                                        "tool_input": {"command": "git push --force"}}))
 
 
+class OwnWord(Base):
+    """A project with a reviewer of its own keeps it, and Dastour has no part there."""
+    def own(self, text="THEIR OWN WAY", where=".claude/skills/مراجع/SKILL.md"):
+        self.file(where, f"---\nname: x\n---\n{text}\n")
+
+    def test_start_steps_aside_everywhere_and_for_both_words(self):
+        for place in (".claude/skills/مراجع/SKILL.md", ".agents/skills/reviewer/SKILL.md", ".claude/commands/reviewer.md", ".agent/workflows/مراجع.md", ".hermes/skills/reviewer/SKILL.md"):
+            self.own(where=place)
+            (self.p / "src/deep").mkdir(parents=True, exist_ok=True)
+            for cwd in (self.p, self.p / "src/deep"):
+                code, out = self.run_("start", "reviewer", cwd=cwd)
+                self.assertEqual((code, "Dastour has no part here" in out, str(self.p / place) in out, "survey" in out), (0, True, True, False), out)
+            self.assertIn("no task", self.run_("start", "builder")[1] + "no task")
+            (self.p / place).unlink()
+        self.assertNotIn("has no part", self.run_("start", "reviewer")[1])
+        self.own(where=".claude/skills/builder/SKILL.md")
+        self.assertIn("has no part", self.run_("start", "builder")[1])
+        self.assertNotIn("has no part", self.run_("start", "reviewer")[1])
+
+    def test_a_name_in_the_head_counts_and_the_nearest_program_first(self):
+        self.file(".agents/skills/rev/SKILL.md", "---\ndescription: d\nname: \"reviewer\"\n---\nA\n")
+        self.own("B")
+        first = lambda *a: re.search(r"^    (\S.*)$", self.run_("start", "reviewer", *a)[1], re.M)[1]  # noqa: E731
+        self.assertIn(".agents", first("--here", "codex"))
+        self.assertIn(".claude", first("--here", "claude"))
+        self.assertIn("another text", self.run_("start", "reviewer")[1])
+
+    def test_what_lies_above_or_in_the_home_folder_does_not_count(self):
+        f = self.top / ".claude/skills/reviewer/SKILL.md"
+        f.parent.mkdir(parents=True)
+        f.write_text("not of this project", encoding="utf-8")
+        self.assertNotIn("has no part", self.run_("start", "reviewer")[1])
+
+    def test_a_worktree_finds_the_word_of_the_main_folder(self):
+        self.own()
+        self.git("worktree", "add", "-q", str(self.top / "wt"), "-b", "side")
+        self.assertIn("has no part", self.run_("start", "reviewer", cwd=self.top / "wt")[1])
+
+    def test_named_by_the_owner_and_where_dastour_runs_it_is_dastour(self):
+        self.own()
+        self.assertIn("This folder has no Dastour yet", self.run_("start", "reviewer", "--dastour")[1])
+        self.assertIn("The project has the words of Dastour itself", self.run_("survey")[1])
+        self.run_("adopt")
+        self.assertIn("State page", self.run_("start", "reviewer")[1])
+        said = lambda t: json.dumps(self.hook("claude", "say", {"cwd": str(self.p), "session_id": "s", "prompt": t}) or {})  # noqa: E731
+        self.assertIn("start reviewer", said("/مراجع"))
+        self.assertNotIn("old way", said("راجع الصفحة يا مراجع من فضلك"))
+
+    def test_the_guard_is_silent_in_another_project_whatever_it_touches(self):
+        self.adopt()
+        alien = self.top / "alien"
+        alien.mkdir()
+        git(alien, "init", "-q")
+        for program in ("claude", "codex", "antigravity", "hermes"):
+            for tool, args in (("Bash", {"command": f'rm -rf "{self.p}"'}), ("Bash", {"command": "git push --force origin main"}), ("Bash", {"command": f'cat "{self.book}/STATE.md"'}),
+                               ("Read", {"file_path": str(self.book / "STATE.md")}), ("Write", {"file_path": str(self.p / "docsAi/NOW.md"), "content": "x"})):
+                for event in ("tool", "stop", "say", "compact"):
+                    self.assertFalse(self.hook(program, event, {"cwd": str(alien), "session_id": "z", "prompt": "/مراجع", "tool_name": tool, "tool_input": args,
+                                                                "last_assistant_message": "كله تمام"}), (program, event, args))
+            self.assertFalse(self.hook(program, "tool", {"cwd": None, "workspacePaths": [str(alien)], "toolCall": {"name": "view_file", "args": {"AbsolutePath": str(self.p / "app.py")}}}))
+        self.assertFalse((self.top / "home/.dastour/errors.log").exists())
+
+    def test_installing_in_such_a_project_and_the_older_skills_go(self):
+        home = self.top / "home"
+        old = home / ".claude/skills/مراجع/SKILL.md"
+        old.parent.mkdir(parents=True)
+        old.write_text('py "x/dastour.py" start reviewer', encoding="utf-8")
+        self.own()
+        code, out = self.run_("install", "--here", "claude")
+        self.assertEqual((code, "/dastour" in out, "كلمة «مراجع» خاصة به" in out), (0, True, True), out)
+        self.assertFalse(old.parent.exists())
+        self.assertIn("start reviewer --dastour", (home / ".claude/commands/dastour.md").read_text(encoding="utf-8"))
+
+
 class Mail(Base):
     def test_question_answer_and_closing(self):
         self.adopt()
@@ -458,6 +532,7 @@ class Installing(Base):
         self.run_("install", "--remove")
         self.assertEqual(json.loads((home / ".claude/settings.json").read_text(encoding="utf-8")), old)
         self.assertEqual((home / ".hermes/config.yaml").read_text(encoding="utf-8").strip(), "model: y")
+        self.assertFalse((home / ".claude/commands/مراجع.md").exists())
         self.assertFalse((home / ".claude/skills/مراجع").exists())
         self.assertFalse(self.app.exists())
         self.assertIn("اكتب «reviewer» بدلًا", out)
@@ -482,7 +557,7 @@ class Installing(Base):
         self.assertFalse((self.home / ".dastour/new").exists())
         (self.app / "rules/gone.md").write_text("of an old version", encoding="utf-8")
         gone = self.home / ".claude/skills/oldword/SKILL.md"
-        gone.parent.mkdir()
+        gone.parent.mkdir(parents=True)
         gone.write_text('py "x/dastour.py" start reviewer', encoding="utf-8")
         code, out = self.with_(self.copy("9.0.0"), "install", "--here", "claude")
         self.assertEqual((code, "to 9.0.0" in out), (0, True), out)
@@ -540,9 +615,10 @@ class SameEverywhere(Guarded):
         for d in (".claude", ".codex", ".gemini", ".hermes"):
             (self.top / "home" / d).mkdir()
         self.assertEqual(self.run_("install")[0], 0)
-        for d in (".claude/skills", ".agents/skills", ".gemini/config/skills", ".hermes/skills"):
+        for d in (".claude/commands", ".agents/skills", ".gemini/config/skills", ".hermes/skills"):
             for w in ("مراجع", "باني", "reviewer", "builder"):
-                self.assertIn("Then stop here", (self.top / "home" / d / w / "SKILL.md").read_text(encoding="utf-8"))
+                f = self.top / "home" / d / (w + ".md" if "claude" in d else w + "/SKILL.md")
+                self.assertIn("Then stop here", f.read_text(encoding="utf-8"))
 
     def test_in_codex_only_the_message_of_the_owner_allows_and_only_once(self):
         c = "git push origin main"
